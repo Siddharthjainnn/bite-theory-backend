@@ -41,6 +41,11 @@ export interface DispatchConfig {
   lateMakegoodAmount: number; // ₹ wallet credit (0 = off)
   /* automation */
   autoDispatch: boolean; // system assigns riders/trips without a tap
+  /* rider offers (offers.algo.ts): ring riders, first to accept gets it */
+  riderOffers: boolean; // on: kitchen-accepted orders are offered, not auto-assigned
+  offerWaveSize: number; // riders who ring first
+  offerWaveSec: number; // seconds before every eligible rider rings
+  offerAlertSec: number; // seconds with no taker before the kitchen is alerted
 }
 
 export const DEFAULT_DISPATCH: DispatchConfig = {
@@ -64,6 +69,10 @@ export const DEFAULT_DISPATCH: DispatchConfig = {
   lateMakegoodMin: 15,
   lateMakegoodAmount: 0,
   autoDispatch: false,
+  riderOffers: true,
+  offerWaveSize: 3,
+  offerWaveSec: 25,
+  offerAlertSec: 120,
 };
 
 /** Merge stored config over defaults, coercing types (jsonb can hold anything). */
@@ -85,6 +94,9 @@ export function normalizeDispatch(raw: unknown): DispatchConfig {
   out.defaultSpeedKmph = Math.max(3, out.defaultSpeedKmph);
   out.kitchenParallel = Math.max(1, Math.round(out.kitchenParallel));
   out.batchMaxBearingDeg = Math.min(180, out.batchMaxBearingDeg);
+  out.offerWaveSize = Math.min(10, Math.max(1, Math.round(out.offerWaveSize)));
+  out.offerWaveSec = Math.min(300, Math.max(5, out.offerWaveSec));
+  out.offerAlertSec = Math.max(30, out.offerAlertSec);
   return out;
 }
 

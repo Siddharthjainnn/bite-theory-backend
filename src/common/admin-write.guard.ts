@@ -79,6 +79,9 @@ export class AdminWriteGuard implements CanActivate {
     { method: 'POST', path: /^\/orders\/[^/]+\/collect\/qr$/ },          // doorstep UPI QR
     { method: 'POST', path: /^\/orders\/[^/]+\/collect\/cancel$/ },      // cancel that QR
     { method: 'PATCH', path: /^\/delivery-partners\/[^/]+\/location$/ },  // GPS ping
+    { method: 'POST', path: /^\/delivery-partners\/[^/]+\/location$/ },   // GPS ping from the app's on-duty service
+    { method: 'POST', path: /^\/orders\/[^/]+\/rider\/(accept|reject)$/ }, // answer an order the kitchen assigned
+    { method: 'POST', path: /^\/delivery\/offers\/[^/]+\/(accept|decline)$/ }, // answer a ring offer
     { method: 'PATCH', path: /^\/delivery\/riders\/me\/shift$/ },        // go online / offline
     { method: 'PATCH', path: /^\/delivery\/trips\/[^/]+\/pickup$/ },      // picked up every bag on the trip
   ];

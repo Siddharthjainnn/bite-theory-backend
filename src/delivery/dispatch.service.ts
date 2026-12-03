@@ -329,7 +329,8 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       await this.delayAlerts();
 
       const { cfg } = await this.eta.config();
-      if (cfg.autoDispatch) await this.autoDispatch();
+      /* Ring offers (OffersService) replace auto-assignment when switched on. */
+      if (cfg.autoDispatch && cfg.riderOffers === false) await this.autoDispatch();
 
       /* WhatsApp kitchen alerts: waiting too long, ready with nobody, book Porter now. */
       await this.notify.watch();

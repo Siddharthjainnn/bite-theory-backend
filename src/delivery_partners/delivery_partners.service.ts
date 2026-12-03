@@ -89,7 +89,7 @@ export class DeliveryPartnerService {
     let shiftStatus = 'online';
     try {
       activeOrders = await this.dataSource.query(
-        `SELECT id, order_number AS "orderNumber", status,
+        `SELECT id::int AS id, order_number AS "orderNumber", status,
                 (rider_accepted_at IS NOT NULL
                   OR status IN ('out_for_delivery', 'arriving_soon')) AS accepted
            FROM orders

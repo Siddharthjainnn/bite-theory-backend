@@ -319,6 +319,16 @@ export class NotifyService {
     );
   }
 
+  /** Ring offers have run a while and no rider accepted. */
+  async noRiderAccepted(orderId: number, orderNumber: string, ringing: number) {
+    const { cfg } = await this.config();
+    return this.toStaff(
+      cfg, orderId, orderNumber, 'no_rider_accept',
+      alertLine('no_rider_accept', { items: ringing }),
+      `alert:no_rider_accept:${orderId}`,
+    );
+  }
+
   /** The planner says "book Porter now" for these orders. */
   async bookPorterNow(
     orders: { orderId: number; orderNumber: string }[],

@@ -1,3 +1,4 @@
+import { SkipThrottle } from '@nestjs/throttler';
 import {
   Controller, Get, Post, Patch, Delete, Param, Body, ParseIntPipe, Req, UseGuards,
 } from '@nestjs/common';
@@ -103,11 +104,10 @@ export class DeliveryPartnerController {
    * 150m delivery geofence. Now requires a signed rider token, and you may only
    * move yourself.
    */
+  /* every ~15 s per phone; riders share mobile-network IPs (see offers) */
+  @SkipThrottle()
   @UseGuards(RiderAuthGuard)
   @Patch(':id/location')
-  /* POST too: the rider app's native on-duty service pings with Android's
-     HttpURLConnection, which cannot send PATCH. Same handler, same guard. */
-  @Post(':id/location')
   updateLocation(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { lat: number; lng: number },
@@ -115,6 +115,20 @@ export class DeliveryPartnerController {
   ) {
     this.service.assertSelf(riderIdFromReq(req), id);
     return this.service.updateLocation(id, Number(body.lat), Number(body.lng));
+  }
+
+  /* Same ping as POST: the rider app's native on-duty service sends it with
+     Android's HttpURLConnection, which cannot do PATCH. (One method can carry
+     only one HTTP verb in Nest, hence the twin.) */
+  @SkipThrottle()
+  @UseGuards(RiderAuthGuard)
+  @Post(':id/location')
+  updateLocationPost(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { lat: number; lng: number },
+    @Req() req: Request,
+  ) {
+    return this.updateLocation(id, body, req);
   }
 
   @UseGuards(AdminAuthGuard)

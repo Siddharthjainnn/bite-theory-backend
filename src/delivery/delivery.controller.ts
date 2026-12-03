@@ -12,12 +12,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Request } from 'express';
+import { SkipThrottle } from '@nestjs/throttler';
 import { AdminAuthGuard } from '../common/admin-auth.guard';
 import { RiderAuthGuard } from '../common/rider-auth.guard';
 import { TripsService } from './trips.service';
 import { DispatchService } from './dispatch.service';
 import { DeliveryReportService } from './delivery-report.service';
 import { EtaService } from './eta.service';
+import { OffersService } from './offers.service';
 
 type RiderReq = Request & { riderId?: number };
 
@@ -41,6 +43,7 @@ export class DeliveryController {
     private readonly dispatch: DispatchService,
     private readonly report: DeliveryReportService,
     private readonly eta: EtaService,
+    private readonly offers: OffersService,
   ) {}
 
   /* ── admin ── */
@@ -55,6 +58,13 @@ export class DeliveryController {
   @Get('suggestions')
   suggestions() {
     return this.dispatch.suggestions();
+  }
+
+  /** Live Orders: ring offers in progress per order (riders ringing, declines, alerted). */
+  @UseGuards(AdminAuthGuard)
+  @Get('offers')
+  offersBoard() {
+    return this.offers.board();
   }
 
   @UseGuards(AdminAuthGuard)
@@ -127,6 +137,34 @@ export class DeliveryController {
   }
 
   /* ── rider ── */
+
+  /* ── rider: ring offers (polled every 5 s by the app while online) ── */
+
+  /* Polled every 5 s per phone; many riders share one mobile-network IP, so
+     the per-IP limit would trip. The rider token already gates it. */
+  @SkipThrottle()
+  @UseGuards(RiderAuthGuard)
+  @Get('riders/me/offers')
+  myOffers(@Req() req: RiderReq) {
+    return this.offers.forRider(Number(req.riderId));
+  }
+
+  @UseGuards(RiderAuthGuard)
+  @Post('offers/:orderId/accept')
+  acceptOffer(@Param('orderId', ParseIntPipe) orderId: number, @Req() req: RiderReq) {
+    return this.offers.accept(orderId, Number(req.riderId));
+  }
+
+  @UseGuards(RiderAuthGuard)
+  @Post('offers/:orderId/decline')
+  declineOffer(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Body() body: { reason?: unknown },
+    @Req() req: RiderReq,
+  ) {
+    return this.offers.decline(orderId, Number(req.riderId),
+      typeof body?.reason === 'string' ? body.reason : undefined);
+  }
 
   @UseGuards(RiderAuthGuard)
   @Get('riders/me/trip')

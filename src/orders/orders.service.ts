@@ -162,7 +162,7 @@ export class OrdersService {
    */
   async assignRider(
     orderId: number, partnerId: number,
-    opts: { tripId?: number; source?: 'admin' | 'suggested' | 'auto' } = {},
+    opts: { tripId?: number; source?: 'admin' | 'suggested' | 'auto' | 'offer' } = {},
   ) {
     const order = await this.findOne(orderId);
     if (['delivered', 'cancelled'].includes(order.status)) {
@@ -227,7 +227,8 @@ export class OrdersService {
        a rider who still had a second bag on the bike. */
     try {
       await attachToTrip(this.dataSource, orderId, partnerId, {
-        tripId: opts.tripId, capacity: Number(rider[0].capacity) || 2, source: opts.source,
+        tripId: opts.tripId, capacity: Number(rider[0].capacity) || 2,
+        source: opts.source === 'offer' ? 'auto' : opts.source,
       });
     } catch (e: unknown) {
       throw new BadRequestException(e instanceof Error ? e.message : 'Could not add the order to that trip.');
@@ -235,7 +236,8 @@ export class OrdersService {
     await refreshRiderAvailability(this.dataSource, partnerId);
     await refreshRiderAvailability(this.dataSource, previousRider);
 
-    const by = opts.source === 'auto' ? 'auto-dispatch' : 'admin';
+    const by = opts.source === 'auto' ? 'auto-dispatch'
+      : opts.source === 'offer' ? 'accepting the ring offer' : 'admin';
     await this.historyRepo.save(this.historyRepo.create({
       orderId,
       status: saved.status,
@@ -305,6 +307,17 @@ export class OrdersService {
               updated_at = now()
         WHERE id = $1`, [orderId, note]);
     await refreshRiderAvailability(this.dataSource, riderId);
+    /* Ring offers start over for it (this rider is never offered it again). */
+    try {
+      await this.dataSource.query(
+        `INSERT INTO rider_offers (order_id, rider_id, status, answered_at, reason)
+         VALUES ($1, $2, 'declined', now(), $3)
+         ON CONFLICT (order_id, rider_id)
+         DO UPDATE SET status = 'declined', answered_at = now(), reason = EXCLUDED.reason`,
+        [orderId, riderId, why || 'rejected after accepting']);
+      await this.dataSource.query(
+        `UPDATE orders SET offer_started_at = NULL, offer_alerted_at = NULL WHERE id = $1`, [orderId]);
+    } catch { /* offers not migrated yet */ }
     const [now] = await this.dataSource.query(`SELECT status FROM orders WHERE id = $1`, [orderId]);
     await this.historyRepo.save(this.historyRepo.create({
       orderId, status: now?.status || order.status, note,
