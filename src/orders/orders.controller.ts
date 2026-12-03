@@ -14,6 +14,9 @@ import {
   SetPrepVideoDto, RefundOrderDto, BookExternalCourierDto,
 } from './dto';
 
+/** finite number from a JSON body field, else undefined */
+const num = (v: unknown) => (v == null || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v));
+
 @Controller('orders')
 export class OrdersController {
   constructor(
@@ -98,6 +101,40 @@ export class OrdersController {
     @Req() req: Request & { riderId?: number },
   ) {
     return this.service.riderAccept(id, Number(riderIdFromReq(req)));
+  }
+
+  /* Rider journey steps (the app's guided screens). lat/lng = the phone's position. */
+  @UseGuards(RiderAuthGuard)
+  @Post(':id/rider/at-store')
+  riderAtStore(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { lat?: unknown; lng?: unknown },
+    @Req() req: Request & { riderId?: number },
+  ) {
+    return this.service.riderAtStore(id, Number(riderIdFromReq(req)), num(body?.lat), num(body?.lng));
+  }
+
+  @UseGuards(RiderAuthGuard)
+  @Post(':id/rider/at-customer')
+  riderAtCustomer(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { lat?: unknown; lng?: unknown },
+    @Req() req: Request & { riderId?: number },
+  ) {
+    return this.service.riderAtCustomer(id, Number(riderIdFromReq(req)), num(body?.lat), num(body?.lng));
+  }
+
+  /** Rider: customer not answering / wrong address / damaged; the kitchen is alerted. */
+  @UseGuards(RiderAuthGuard)
+  @Post(':id/rider/issue')
+  riderIssue(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { kind?: unknown; note?: unknown },
+    @Req() req: Request & { riderId?: number },
+  ) {
+    return this.service.riderIssue(id, Number(riderIdFromReq(req)),
+      typeof body?.kind === 'string' ? body.kind : 'other',
+      typeof body?.note === 'string' ? body.note : undefined);
   }
 
   /** Rider: reject it before pickup; the kitchen is alerted to reassign. */

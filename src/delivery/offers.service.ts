@@ -16,11 +16,14 @@ import { haversineKm } from '../common/geo.util';
 import {
   OfferRider,
   OfferSettings,
+  insertionExtraKm,
   offerPay,
   planOffer,
   rankForOffer,
   DEFAULT_OFFER_SETTINGS,
 } from './offers.algo';
+import { PoolOrder, areaIssues } from './dispatch.algo';
+import { pickupPoint, PickupPoint } from '../common/pickup.util';
 
 /** Statuses after the kitchen accepted, while nobody carries the order yet. */
 const POOL_SQL = `
@@ -42,8 +45,17 @@ export interface RiderOfferView {
   distanceKm: number | null;
   /** cash the rider collects at the door (0 = prepaid) */
   cashToCollect: number;
-  /** what the rider earns for it */
+  /** what the rider earns for it (incl. the batch bonus on an add-on) */
   pay: number;
+  /** "on your route": joins the trip the rider already holds */
+  addon: boolean;
+  /** extra km the add-on puts on that trip */
+  extraKm: number | null;
+  /** where to collect it */
+  pickup: Pick<PickupPoint, 'name' | 'address' | 'lat' | 'lng' | 'mapsUrl'> | null;
+  /** ready-made lines for the phone's alarm notification */
+  alarmTitle: string;
+  alarmText: string;
   items: number;
   readyInMin: number;
   status: string;
@@ -89,7 +101,55 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       waveSize: Number(cfg.offerWaveSize) || DEFAULT_OFFER_SETTINGS.waveSize,
       waveSec: Number(cfg.offerWaveSec) || DEFAULT_OFFER_SETTINGS.waveSec,
       alertSec: Number(cfg.offerAlertSec) || DEFAULT_OFFER_SETTINGS.alertSec,
+      addonSec: Number(cfg.addonSec) || DEFAULT_OFFER_SETTINGS.addonSec,
     };
+  }
+
+  /**
+   * "On your route": for each waiting order, the rider who is still at the
+   * store with a planned trip it fits on (same area and direction, ready
+   * together, extra distance within the limit). Cheapest extra km wins.
+   */
+  private async addons(
+    pool: PoolOrder[], riders: OfferRider[], cfg: any, now: number,
+  ): Promise<Map<number, { riderId: number; tripId: number; extraKm: number }>> {
+    const out = new Map<number, { riderId: number; tripId: number; extraKm: number }>();
+    if (Number(cfg.batchMaxOrders) <= 1) return out;
+    const holders = riders.filter((r) => r.state === 'assigned' && r.plannedOrders < r.capacity);
+    if (!holders.length) return out;
+    const store = await this.trips.store();
+    if (!store) return out;
+    const rows = await this.ds.query(
+      `SELECT t.id AS trip_id, t.rider_id, s.order_id
+         FROM delivery_trips t JOIN trip_stops s ON s.trip_id = t.id
+        WHERE t.status = 'planned' AND t.rider_id = ANY($1)
+        ORDER BY t.id, s.seq`, [holders.map((h) => h.id)]);
+    if (!rows.length) return out;
+    const tripPool = await this.trips.poolOrders(rows.map((r: any) => Number(r.order_id)), now);
+    const byId = new Map(tripPool.map((p) => [p.orderId, p]));
+    const trips = new Map<number, { riderId: number; stops: PoolOrder[] }>();
+    for (const r of rows) {
+      const t = Number(r.trip_id);
+      if (!trips.has(t)) trips.set(t, { riderId: Number(r.rider_id), stops: [] });
+      const p = byId.get(Number(r.order_id));
+      if (p) trips.get(t)!.stops.push(p);
+    }
+    const ok = (p: PoolOrder) => Number.isFinite(p.dest.lat) && Number.isFinite(p.dest.lng);
+    for (const p of pool) {
+      if (!ok(p)) continue;
+      let best: { riderId: number; tripId: number; extraKm: number } | null = null;
+      for (const [tripId, t] of trips) {
+        if (!t.stops.length || !t.stops.every(ok)) continue;
+        const readies = [...t.stops.map((x) => x.readyAt), p.readyAt];
+        if ((Math.max(...readies) - Math.min(...readies)) / 60_000 > Number(cfg.batchReadyGapMin)) continue;
+        if (areaIssues([...t.stops, p], store, cfg).length) continue;
+        const extraKm = insertionExtraKm(store, t.stops.map((x) => x.dest), p.dest);
+        if (extraKm > Number(cfg.addonMaxKm)) continue;
+        if (!best || extraKm < best.extraKm) best = { riderId: t.riderId, tripId, extraKm };
+      }
+      if (best) out.set(p.orderId, best);
+    }
+    return out;
   }
 
   /** Is offering switched on (Admin → Delivery settings)? */
@@ -175,15 +235,19 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
     const info = new Map<number, any>(meta.map((m: any) => [Number(m.id), m]));
     const candidates = riders as unknown as OfferRider[];
 
+    const addon = await this.addons(pool, candidates, cfg, now).catch(() => new Map());
+
     for (const p of pool) {
       const m = info.get(p.orderId);
       const ranked = rankForOffer(candidates, p.readyAt, p.codAmount, now, s).map((r) => r.id);
       const st = byOrder.get(p.orderId) || { ringing: [], done: [] };
+      const fit = addon.get(p.orderId);
       const plan = planOffer(ranked, {
         startedAt: m?.offer_started_at ? new Date(m.offer_started_at).getTime() : null,
         ringing: st.ringing,
         done: st.done,
         alerted: !!m?.offer_alerted_at,
+        preferred: fit?.riderId ?? null,
       }, now, s);
 
       if (plan.start) {
@@ -198,14 +262,17 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         out.withdrawn += plan.withdraw.length;
       }
       for (const riderId of plan.ring) {
+        const isAddon = fit?.riderId === riderId;
         const r = await this.ds.query(
-          `INSERT INTO rider_offers (order_id, rider_id, wave) VALUES ($1, $2, $3)
+          `INSERT INTO rider_offers (order_id, rider_id, wave, addon_trip_id, extra_km)
+           VALUES ($1, $2, $3, $4, $5)
            ON CONFLICT (order_id, rider_id) DO UPDATE
               SET status = 'offered', wave = EXCLUDED.wave, offered_at = now(),
-                  answered_at = NULL, reason = NULL
+                  answered_at = NULL, reason = NULL,
+                  addon_trip_id = EXCLUDED.addon_trip_id, extra_km = EXCLUDED.extra_km
             WHERE rider_offers.status IN ('taken', 'withdrawn')
            RETURNING id`,
-          [p.orderId, riderId, plan.wave]);
+          [p.orderId, riderId, plan.wave, isAddon ? fit!.tripId : null, isAddon ? fit!.extraKm : null]);
         if (r.length) out.rang++;
       }
       if (plan.alertKitchen) {
@@ -228,7 +295,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
   /** Offers ringing for this rider right now, with what the order pays. */
   async forRider(riderId: number, now = Date.now()): Promise<RiderOfferView[]> {
     const rows = await this.ds.query(
-      `SELECT ro.order_id, ro.wave, ro.offered_at,
+      `SELECT ro.order_id, ro.wave, ro.offered_at, ro.addon_trip_id, ro.extra_km,
               o.order_number, o.delivery_address, o.distance_km, o.delivery_lat, o.delivery_lng,
               o.total, o.wallet_used, o.tip, o.status, o.ready_at, o.accepted_at, o.placed_at,
               o.prep_estimate_min,
@@ -241,8 +308,10 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         ORDER BY ro.offered_at`,
       [riderId]);
     if (!rows.length) return [];
-    const { settings } = await this.eta.config();
+    const { settings, cfg } = await this.eta.config();
     const store = await this.trips.store();
+    const pick = await pickupPoint(this.ds).catch(() => null);
+    const pickup = pick ? { name: pick.name, address: pick.address, lat: pick.lat, lng: pick.lng, mapsUrl: pick.mapsUrl } : null;
     const defaultPrep = Number(settings.avgPrepMinutes) || 20;
     return rows.map((o: any) => {
       const km = o.distance_km != null
@@ -253,6 +322,19 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       const cash = o.pay_method === 'cod' && o.pay_status === 'pending'
         ? Math.max(0, Number(o.total) - Number(o.wallet_used || 0)) : 0;
       const readyAt = TripsService.readyAtOf(o, defaultPrep, now);
+      const addon = o.addon_trip_id != null;
+      const extraKm = o.extra_km != null ? Number(o.extra_km) : null;
+      const pay = offerPay(Number(settings.riderBaseFare) || 0, Number(settings.riderPerKmPay) || 0, km, Number(o.tip) || 0)
+        + (addon ? Number(cfg.batchBonus) || 0 : 0);
+      const readyIn = Math.max(0, Math.round((readyAt - now) / 60_000));
+      const money = cash > 0 ? `Collect ₹${Math.round(cash)} cash` : 'Paid online';
+      const alarmTitle = addon
+        ? `On your route: ${o.order_number} · +₹${pay}`
+        : `New order ${o.order_number} · earn ₹${pay}`;
+      const alarmText = addon
+        ? `${extraKm ? `+${extraKm} km on your trip` : 'On the way of your trip'} · ${money} · same pickup`
+        : `Pick up at ${pickup?.name || 'the kitchen'}${km != null ? ` · ${km} km to customer` : ''} · ${money}`
+          + (readyIn ? ` · ready in ${readyIn} min` : ' · food ready');
       return {
         orderId: Number(o.order_id),
         orderNumber: o.order_number,
@@ -262,9 +344,14 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         area: null,
         distanceKm: km,
         cashToCollect: Math.round(cash),
-        pay: offerPay(Number(settings.riderBaseFare) || 0, Number(settings.riderPerKmPay) || 0, km, Number(o.tip) || 0),
+        pay,
+        addon,
+        extraKm,
+        pickup,
+        alarmTitle,
+        alarmText,
         items: Number(o.items) || 0,
-        readyInMin: Math.max(0, Math.round((readyAt - now) / 60_000)),
+        readyInMin: readyIn,
         status: o.status,
       };
     });
@@ -277,7 +364,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
    */
   async accept(orderId: number, riderId: number) {
     const mine = await this.ds.query(
-      `SELECT status, wave FROM rider_offers WHERE order_id = $1 AND rider_id = $2`, [orderId, riderId]);
+      `SELECT status, wave, addon_trip_id FROM rider_offers WHERE order_id = $1 AND rider_id = $2`, [orderId, riderId]);
     if (!mine.length || mine[0].status !== 'offered') {
       throw new ConflictException(
         mine[0]?.status === 'taken' ? 'Another rider already took this order.' : 'This offer is no longer open.');
@@ -310,9 +397,22 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
 
     try {
       // Same rider → keeps rider_accepted_at; puts it on their trip (batches with an open one).
-      await this.orders.assignRider(orderId, riderId, { source: 'offer' });
+      /* An add-on joins the exact trip it was offered for, if that trip is still at the store. */
+      const addonTrip = mine[0].addon_trip_id != null
+        ? (await this.ds.query(
+            `SELECT id FROM delivery_trips WHERE id = $1 AND rider_id = $2 AND status = 'planned'`,
+            [mine[0].addon_trip_id, riderId]))[0]
+        : null;
+      await this.orders.assignRider(orderId, riderId,
+        { source: 'offer', tripId: addonTrip ? Number(addonTrip.id) : undefined });
       await this.ds.query(
         `UPDATE orders SET rider_accepted_at = COALESCE(rider_accepted_at, now()) WHERE id = $1`, [orderId]);
+      /* An add-on joining a trip whose rider is already at the store: so is this bag. */
+      await this.ds.query(
+        `UPDATE orders o SET rider_at_store_at = t.at
+           FROM (SELECT MAX(rider_at_store_at) AS at FROM orders
+                  WHERE trip_id = (SELECT trip_id FROM orders WHERE id = $1) AND id <> $1) t
+          WHERE o.id = $1 AND o.rider_at_store_at IS NULL AND t.at IS NOT NULL`, [orderId]).catch(() => {});
     } catch (e: unknown) {
       // e.g. cash cap reached since the offer rang: hand it back to the others.
       await this.ds.query(

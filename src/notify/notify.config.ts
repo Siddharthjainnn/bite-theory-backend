@@ -226,6 +226,8 @@ export function alertLine(
       return `food has been ready ${d.minutes} min with no rider or Porter`;
     case 'book_porter':
       return 'no own rider is free in time, book a Porter now';
+    case 'delivery_issue':
+      return `rider reports: ${d.reason || 'a delivery problem'}. Call the customer or the rider`;
     case 'no_rider_accept':
       return d.items
         ? `no rider has accepted it yet (offered to ${d.items}), assign one or book a Porter`

@@ -75,4 +75,10 @@ export class Order {
   /* rider Accept / Reject (migrations/2026-12-03-rider-accept.sql) */
   @Column({ name: 'rider_accepted_at', type: 'timestamptz', nullable: true }) riderAcceptedAt!: Date | null;
   @Column({ name: 'rider_rejected_note', type: 'varchar', length: 200, nullable: true }) riderRejectedNote!: string | null;
+  /* rider journey (migrations/2026-12-05-rider-journey.sql) */
+  @Column({ name: 'rider_at_store_at', type: 'timestamptz', nullable: true }) riderAtStoreAt!: Date | null;
+  @Column({ name: 'rider_at_customer_at', type: 'timestamptz', nullable: true }) riderAtCustomerAt!: Date | null;
+  @Column({ name: 'delivery_issue', type: 'varchar', length: 20, nullable: true }) deliveryIssue!: string | null;
+  @Column({ name: 'delivery_issue_note', type: 'varchar', length: 200, nullable: true }) deliveryIssueNote!: string | null;
+  @Column({ name: 'delivery_issue_at', type: 'timestamptz', nullable: true }) deliveryIssueAt!: Date | null;
 }

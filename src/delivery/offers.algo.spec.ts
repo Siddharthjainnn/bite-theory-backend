@@ -1,5 +1,6 @@
 import {
   DEFAULT_OFFER_SETTINGS as S,
+  insertionExtraKm,
   OfferRider,
   offerEligible,
   offerPay,
@@ -101,5 +102,43 @@ describe('offerPay', () => {
   it('base fare + distance pay + tip, as credited on delivery', () => {
     expect(offerPay(20, 5, 3.4, 10)).toBe(47);
     expect(offerPay(20, 5, null, 0)).toBe(20);
+  });
+});
+
+describe('add-on ("on your route")', () => {
+  const ranked = [5, 3, 8, 1];
+  it('rings only the rider holding the trip for the first 20 s', () => {
+    const st = { startedAt: null, ringing: [], done: [], alerted: false, preferred: 8 };
+    expect(planOffer(ranked, st, NOW)).toMatchObject({ wave: 1, ring: [8] });
+    expect(planOffer(ranked, { ...st, startedAt: NOW - 10_000, ringing: [8] }, NOW).ring).toEqual([]);
+  });
+
+  it('then the normal best-3 wave, keeping that rider ringing', () => {
+    const p = planOffer(ranked, { startedAt: NOW - 21_000, ringing: [8], done: [], alerted: false, preferred: 8 }, NOW);
+    expect(p).toMatchObject({ wave: 1, ring: [5, 3] });
+  });
+
+  it('everyone after 20 s + 25 s', () => {
+    const p = planOffer(ranked, { startedAt: NOW - 46_000, ringing: [8, 5, 3], done: [], alerted: false, preferred: 8 }, NOW);
+    expect(p).toMatchObject({ wave: 2, ring: [1] });
+  });
+
+  it('declined add-on goes straight to the normal waves', () => {
+    const p = planOffer(ranked, { startedAt: NOW - 5_000, ringing: [], done: [8], alerted: false, preferred: 8 }, NOW);
+    expect(p.ring).toEqual([5, 3, 1]);
+  });
+});
+
+describe('insertionExtraKm', () => {
+  const store = { lat: 22.7533, lng: 75.8937 };
+  it('an order on the way adds almost nothing', () => {
+    const far = { lat: 22.7700, lng: 75.8937 };     // ~1.9 km north
+    const between = { lat: 22.7620, lng: 75.8937 }; // on the same line
+    expect(insertionExtraKm(store, [far], between)).toBe(0);
+  });
+  it('an order the other way adds the round trip', () => {
+    const north = { lat: 22.7700, lng: 75.8937 };
+    const south = { lat: 22.7400, lng: 75.8937 };   // ~1.5 km south
+    expect(insertionExtraKm(store, [north], south)).toBeGreaterThan(2.5);
   });
 });

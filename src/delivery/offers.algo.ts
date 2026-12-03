@@ -21,7 +21,8 @@
  *
  * Everything here is pure (no database), so it is tested directly.
  */
-import { RiderView } from './dispatch.algo';
+import { Pt, RiderView } from './dispatch.algo';
+import { haversineKm } from '../common/geo.util';
 
 const MIN = 60_000;
 
@@ -34,6 +35,8 @@ export interface OfferSettings {
   alertSec: number;
   /** a rider on a trip still gets offers when back within this many minutes */
   onTripWithinMin: number;
+  /** an "on your route" add-on rings only the rider holding that trip for this long */
+  addonSec: number;
 }
 
 export const DEFAULT_OFFER_SETTINGS: OfferSettings = {
@@ -41,6 +44,7 @@ export const DEFAULT_OFFER_SETTINGS: OfferSettings = {
   waveSec: 25,
   alertSec: 120,
   onTripWithinMin: 15,
+  addonSec: 20,
 };
 
 export interface OfferRider extends RiderView {
@@ -100,6 +104,8 @@ export interface OfferState {
   done: number[];
   /** kitchen already alerted about no taker */
   alerted: boolean;
+  /** rider already holding a trip this order fits on ("on your route"): rings alone first */
+  preferred?: number | null;
 }
 
 export interface OfferPlan {
@@ -123,14 +129,21 @@ export function planOffer(
 ): OfferPlan {
   const start = st.startedAt == null;
   const since = start ? 0 : now - (st.startedAt as number);
-  const wave: 1 | 2 = since >= s.waveSec * 1000 ? 2 : 1;
   const done = new Set(st.done);
   const eligible = new Set(ranked);
   const ringing = new Set(st.ringing);
+  const pref = st.preferred != null && eligible.has(st.preferred) && !done.has(st.preferred)
+    ? st.preferred : null;
+  // An add-on rings its rider alone first; the normal waves start after that.
+  const lead = pref != null ? s.addonSec * 1000 : 0;
+  const wave: 1 | 2 = since >= lead + s.waveSec * 1000 ? 2 : 1;
 
   const withdraw = st.ringing.filter((id) => !eligible.has(id));
-  const open = ranked.filter((id) => !done.has(id));
-  const target = wave === 1 ? open.slice(0, Math.max(1, s.waveSize)) : open;
+  const open = (pref != null ? [pref, ...ranked.filter((id) => id !== pref)] : ranked)
+    .filter((id) => !done.has(id));
+  const target = pref != null && since < lead
+    ? [pref]
+    : wave === 1 ? open.slice(0, Math.max(1, s.waveSize)) : open;
   const ring = target.filter((id) => !ringing.has(id));
 
   return {
@@ -151,4 +164,21 @@ export function offerPay(
 ): number {
   const pay = Number(baseFare) + (distanceKm != null ? Number(distanceKm) * Number(perKm) : 0) + (Number(tip) || 0);
   return Math.round(pay);
+}
+
+/**
+ * Extra km if `add` joins a trip that goes store → stops (in order): the
+ * cheapest place to insert it, straight-line. 0 when it sits on the way.
+ */
+export function insertionExtraKm(store: Pt, stops: Pt[], add: Pt): number {
+  const d = (a: Pt, b: Pt) => haversineKm(a.lat, a.lng, b.lat, b.lng);
+  const path = [store, ...stops];
+  let best = Infinity;
+  for (let i = 1; i <= path.length; i++) {
+    const prev = path[i - 1];
+    const next = path[i];
+    const extra = next ? d(prev, add) + d(add, next) - d(prev, next) : d(prev, add);
+    best = Math.min(best, extra);
+  }
+  return Math.round(Math.max(0, best) * 10) / 10;
 }

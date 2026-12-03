@@ -319,6 +319,16 @@ export class NotifyService {
     );
   }
 
+  /** The rider reported a problem at the door (unreachable, wrong address, damaged). */
+  async deliveryIssue(orderId: number, orderNumber: string, line: string) {
+    const { cfg } = await this.config();
+    return this.toStaff(
+      cfg, orderId, orderNumber, 'delivery_issue',
+      alertLine('delivery_issue', { reason: line }),
+      `alert:delivery_issue:${orderId}:${Date.now()}`,
+    );
+  }
+
   /** Ring offers have run a while and no rider accepted. */
   async noRiderAccepted(orderId: number, orderNumber: string, ringing: number) {
     const { cfg } = await this.config();

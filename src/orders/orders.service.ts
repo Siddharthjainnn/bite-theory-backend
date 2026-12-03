@@ -4,6 +4,7 @@ import { ForbiddenException, Logger,
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Order } from './order.entity';
+import { pickupPoint } from '../common/pickup.util';
 import { OrderStatusHistory } from './order-status-history.entity';
 import {
   CreateOrderDto, UpdateOrderDto, UpdateOrderStatusDto, CheckoutDto, CreatePaymentDto,
@@ -324,6 +325,76 @@ export class OrdersService {
     }));
     try { await this.notify.riderRejected(orderId, order.orderNumber, who, why); } catch { /* alert is best-effort */ }
     return { ok: true, orderId, rejected: true };
+  }
+
+  /* ═══════════════ RIDER JOURNEY ═════════════════════════════════════════
+     The app walks the rider through: go to store → at store → picked up →
+     go to customer → at customer → delivered. Arrivals are recorded with how
+     far the phone was (kitchen + history see it); a tap is accepted anywhere,
+     because GPS indoors can be off by a few hundred metres. */
+
+  private static metresBetween(lat: number | undefined, lng: number | undefined, pLat: number | null, pLng: number | null) {
+    if (lat == null || lng == null || pLat == null || pLng == null || !Number.isFinite(Number(lat))) return null;
+    return Math.round(haversineKm(Number(lat), Number(lng), pLat, pLng) * 1000);
+  }
+
+  async riderAtStore(orderId: number, riderId: number, lat?: number, lng?: number) {
+    const order = await this.riderOwned(orderId, riderId);
+    const p = await pickupPoint(this.dataSource);
+    const m = OrdersService.metresBetween(lat, lng, p.lat, p.lng);
+    /* The whole trip is at the store, not just this bag. */
+    const ids: { id: string }[] = await this.dataSource.query(
+      `UPDATE orders SET rider_at_store_at = COALESCE(rider_at_store_at, now())
+        WHERE delivery_partner_id = $1 AND status NOT IN ('delivered', 'cancelled', 'out_for_delivery', 'arriving_soon')
+          AND (id = $2 OR ($3::bigint IS NOT NULL AND trip_id = $3))
+        RETURNING id`, [riderId, orderId, order.tripId ?? null]).then(returned);
+    for (const r of ids) {
+      await this.historyRepo.save(this.historyRepo.create({
+        orderId: Number(r.id), status: order.status,
+        note: `Rider at ${p.name}${m != null ? ` (${m} m away)` : ''}`,
+      }));
+    }
+    return { ok: true, orders: ids.map((r) => Number(r.id)), metres: m };
+  }
+
+  async riderAtCustomer(orderId: number, riderId: number, lat?: number, lng?: number) {
+    const order = await this.riderOwned(orderId, riderId);
+    const m = OrdersService.metresBetween(lat, lng,
+      order.deliveryLat != null ? Number(order.deliveryLat) : null,
+      order.deliveryLng != null ? Number(order.deliveryLng) : null);
+    if (!order.riderAtCustomerAt) {
+      await this.dataSource.query(
+        `UPDATE orders SET rider_at_customer_at = now() WHERE id = $1 AND rider_at_customer_at IS NULL`, [orderId]);
+      await this.historyRepo.save(this.historyRepo.create({
+        orderId, status: order.status, note: `Rider arrived at the customer${m != null ? ` (${m} m away)` : ''}`,
+      }));
+    }
+    const { cfg } = await this.settingsDispatch();
+    return { ok: true, metres: m, waitMin: cfg.customerWaitMin };
+  }
+
+  static readonly ISSUE_TEXT: Record<string, string> = {
+    unreachable: 'Customer not answering',
+    wrong_address: 'Wrong or unclear address',
+    damaged: 'Food damaged or spilled',
+    other: 'Delivery problem',
+  };
+
+  async riderIssue(orderId: number, riderId: number, kind: string, note?: string) {
+    const order = await this.riderOwned(orderId, riderId);
+    const k = OrdersService.ISSUE_TEXT[kind] ? kind : 'other';
+    const text = (note || '').replace(/\s+/g, ' ').trim().slice(0, 150);
+    const line = `${OrdersService.ISSUE_TEXT[k]}${text ? `: ${text}` : ''}`.slice(0, 200);
+    await this.dataSource.query(
+      `UPDATE orders SET delivery_issue = $2, delivery_issue_note = $3, delivery_issue_at = now() WHERE id = $1`,
+      [orderId, k, line]);
+    await this.historyRepo.save(this.historyRepo.create({ orderId, status: order.status, note: `Rider: ${line}` }));
+    try { await this.notify.deliveryIssue(orderId, order.orderNumber, line); } catch { /* best-effort */ }
+    return { ok: true, orderId, issue: k };
+  }
+
+  private async settingsDispatch() {
+    return { cfg: normalizeDispatch((await this.settings.get()).dispatchConfig) };
   }
 
   /* ═══════════════ EXTERNAL COURIER (Porter) ═══════════════════════════════

@@ -46,6 +46,9 @@ export interface DispatchConfig {
   offerWaveSize: number; // riders who ring first
   offerWaveSec: number; // seconds before every eligible rider rings
   offerAlertSec: number; // seconds with no taker before the kitchen is alerted
+  addonMaxKm: number; // an order joins a rider's trip "on your route" only within this extra km
+  addonSec: number; // seconds the add-on rings only that rider before the normal waves
+  customerWaitMin: number; // rider waits this long for an unanswered customer before "can't deliver"
 }
 
 export const DEFAULT_DISPATCH: DispatchConfig = {
@@ -73,6 +76,9 @@ export const DEFAULT_DISPATCH: DispatchConfig = {
   offerWaveSize: 3,
   offerWaveSec: 25,
   offerAlertSec: 120,
+  addonMaxKm: 2,
+  addonSec: 20,
+  customerWaitMin: 5,
 };
 
 /** Merge stored config over defaults, coercing types (jsonb can hold anything). */

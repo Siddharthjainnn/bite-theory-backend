@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { pickupPoint } from '../common/pickup.util';
 import { OrdersService } from '../orders/orders.service';
 import { DeliveryPartnerService } from '../delivery_partners/delivery_partners.service';
 import { EtaService } from './eta.service';
@@ -480,6 +481,7 @@ export class TripsService {
       `SELECT s.seq, s.eta_at, s.delivered_at, o.id AS order_id, o.order_number, o.status,
               o.delivery_address, o.delivery_lat, o.delivery_lng, o.delivery_instructions,
               o.total, o.wallet_used, a.landmark,
+              o.rider_at_store_at, o.rider_at_customer_at, o.delivery_issue_note,
               u.first_name, u.last_name, u.mobile,
               p.method AS pay_method, p.status AS pay_status
          FROM trip_stops s
@@ -516,6 +518,9 @@ export class TripsService {
         instructions: s.delivery_instructions ?? null,
         lat: s.delivery_lat != null ? Number(s.delivery_lat) : null,
         lng: s.delivery_lng != null ? Number(s.delivery_lng) : null,
+        atStoreAt: s.rider_at_store_at ?? null,
+        atCustomerAt: s.rider_at_customer_at ?? null,
+        issue: s.delivery_issue_note ?? null,
         cashToCollect:
           s.pay_method === 'cod' && s.pay_status === 'pending'
             ? Math.max(0, Number(s.total) - Number(s.wallet_used || 0))
@@ -545,10 +550,16 @@ export class TripsService {
     );
     const current = rows[0] ? await this.trip(Number(rows[0].id)) : null;
     const next = rows[1] ? await this.trip(Number(rows[1].id)) : null;
+    const { cfg } = await this.eta.config();
     return {
       shiftStatus: r?.shift_status || 'online',
-      trip: current,
+      trip: current
+        ? { ...current, atStoreAt: current.stops.find((x: any) => x.atStoreAt)?.atStoreAt ?? null }
+        : null,
       next: next ? { id: next.id, orders: next.stops.length } : null,
+      /* where to collect, and how long to wait for a customer who doesn't answer */
+      pickup: current ? await pickupPoint(this.ds) : null,
+      customerWaitMin: cfg.customerWaitMin,
     };
   }
 
