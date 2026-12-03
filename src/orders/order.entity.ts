@@ -72,4 +72,7 @@ export class Order {
   /* takeaway: 'pickup' orders are collected at pickup_outlet_id — no rider */
   @Column({ name: 'fulfillment', type: 'varchar', length: 10, default: 'delivery' }) fulfillment!: 'delivery' | 'pickup';
   @Column({ name: 'pickup_outlet_id', type: 'integer', nullable: true }) pickupOutletId!: number | null;
+  /* rider Accept / Reject (migrations/2026-12-03-rider-accept.sql) */
+  @Column({ name: 'rider_accepted_at', type: 'timestamptz', nullable: true }) riderAcceptedAt!: Date | null;
+  @Column({ name: 'rider_rejected_note', type: 'varchar', length: 200, nullable: true }) riderRejectedNote!: string | null;
 }

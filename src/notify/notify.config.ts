@@ -213,6 +213,8 @@ export function alertLine(
     items?: number;
     area?: string | null;
     when?: string;
+    rider?: string;
+    reason?: string;
   },
 ): string {
   switch (kind) {
@@ -224,6 +226,8 @@ export function alertLine(
       return `food has been ready ${d.minutes} min with no rider or Porter`;
     case 'book_porter':
       return 'no own rider is free in time, book a Porter now';
+    case 'rider_rejected':
+      return `${d.rider || 'the rider'} rejected it${d.reason ? ` (${d.reason})` : ''}, assign another rider or book a Porter`;
     case 'running_late':
       return `running late, the customer was told around ${d.when}`;
     default:

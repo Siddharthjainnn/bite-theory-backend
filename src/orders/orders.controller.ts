@@ -90,6 +90,28 @@ export class OrdersController {
     return this.service.collectStatus(id);
   }
 
+  /** Rider: accept an order the kitchen assigned (stops the phone's alarm). */
+  @UseGuards(RiderAuthGuard)
+  @Post(':id/rider/accept')
+  riderAccept(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: Request & { riderId?: number },
+  ) {
+    return this.service.riderAccept(id, Number(riderIdFromReq(req)));
+  }
+
+  /** Rider: reject it before pickup; the kitchen is alerted to reassign. */
+  @UseGuards(RiderAuthGuard)
+  @Post(':id/rider/reject')
+  riderReject(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { reason?: unknown },
+    @Req() req: Request & { riderId?: number },
+  ) {
+    const reason = typeof body?.reason === 'string' ? body.reason : '';
+    return this.service.riderReject(id, Number(riderIdFromReq(req)), reason);
+  }
+
   /** Rider: customer changed their mind, taking cash. Kill the QR. */
   @UseGuards(RiderAuthGuard)
   @Post(':id/collect/cancel')

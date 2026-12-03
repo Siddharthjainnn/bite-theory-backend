@@ -309,6 +309,16 @@ export class NotifyService {
     return n;
   }
 
+  /** A rider tapped Reject on an order assigned to them. */
+  async riderRejected(orderId: number, orderNumber: string, rider: string, reason: string) {
+    const { cfg } = await this.config();
+    return this.toStaff(
+      cfg, orderId, orderNumber, 'rider_rejected',
+      alertLine('rider_rejected', { rider, reason }),
+      `alert:rider_rejected:${orderId}:${Date.now()}`,
+    );
+  }
+
   /** The planner says "book Porter now" for these orders. */
   async bookPorterNow(
     orders: { orderId: number; orderNumber: string }[],

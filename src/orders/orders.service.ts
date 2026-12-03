@@ -204,6 +204,10 @@ export class OrdersService {
     const previousRider = order.deliveryPartnerId && Number(order.deliveryPartnerId) !== partnerId
       ? Number(order.deliveryPartnerId) : null;
 
+    /* A new rider must accept it (their phone rings); a re-save for the same
+       rider keeps their earlier answer. */
+    if (Number(order.deliveryPartnerId) !== partnerId) order.riderAcceptedAt = null;
+    order.riderRejectedNote = null;
     order.deliveryPartnerId = partnerId;
     /* Switching from a Porter booking to our own rider: the order is ours to
        carry again, so the stale courier details must not linger on the
@@ -248,6 +252,65 @@ export class OrdersService {
          `Order ${saved.orderNumber}: ${rider[0].name || 'a rider'} is handling your delivery.`]);
     }
     return this.findOneFull(orderId);
+  }
+
+  /* ═══════════════ RIDER ACCEPT / REJECT ═══════════════════════════════════
+     The rider's phone rings (alarm) for every order assigned to them until
+     they answer. Accept just records it. Reject (only before pickup) hands
+     the order back: no rider, off the trip, back to "Food ready" if it was
+     ready, a note on Live Orders, and a WhatsApp alert to the kitchen. */
+
+  private async riderOwned(orderId: number, riderId: number) {
+    const order = await this.findOne(orderId);
+    if (!riderId || Number(order.deliveryPartnerId) !== Number(riderId)) {
+      throw new ForbiddenException('This order is not assigned to you.');
+    }
+    if (['delivered', 'cancelled'].includes(order.status)) {
+      throw new BadRequestException(`Order is already ${order.status}.`);
+    }
+    return order;
+  }
+
+  async riderAccept(orderId: number, riderId: number) {
+    const order = await this.riderOwned(orderId, riderId);
+    if (!order.riderAcceptedAt) {
+      await this.dataSource.query(
+        `UPDATE orders SET rider_accepted_at = now(), rider_rejected_note = NULL
+          WHERE id = $1 AND rider_accepted_at IS NULL`, [orderId]);
+      await this.historyRepo.save(this.historyRepo.create({
+        orderId, status: order.status, note: 'Rider accepted the order',
+      }));
+    }
+    return { ok: true, orderId, accepted: true };
+  }
+
+  async riderReject(orderId: number, riderId: number, reason?: string) {
+    const order = await this.riderOwned(orderId, riderId);
+    if (['out_for_delivery', 'arriving_soon'].includes(order.status)) {
+      throw new BadRequestException(
+        'You have already picked up this order. Call the kitchen if you cannot deliver it.');
+    }
+    const [r] = await this.dataSource.query(
+      `SELECT name FROM delivery_partners WHERE id = $1`, [riderId]);
+    const who = r?.name || `Rider #${riderId}`;
+    const why = (reason || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const note = `${who} rejected${why ? `: ${why}` : ''}`.slice(0, 200);
+
+    await detachFromTrip(this.dataSource, orderId);
+    await this.dataSource.query(
+      `UPDATE orders
+          SET delivery_partner_id = NULL, trip_id = NULL,
+              rider_accepted_at = NULL, rider_rejected_note = $2,
+              status = CASE WHEN status = 'assigned_to_delivery' THEN 'food_ready' ELSE status END,
+              updated_at = now()
+        WHERE id = $1`, [orderId, note]);
+    await refreshRiderAvailability(this.dataSource, riderId);
+    const [now] = await this.dataSource.query(`SELECT status FROM orders WHERE id = $1`, [orderId]);
+    await this.historyRepo.save(this.historyRepo.create({
+      orderId, status: now?.status || order.status, note,
+    }));
+    try { await this.notify.riderRejected(orderId, order.orderNumber, who, why); } catch { /* alert is best-effort */ }
+    return { ok: true, orderId, rejected: true };
   }
 
   /* ═══════════════ EXTERNAL COURIER (Porter) ═══════════════════════════════

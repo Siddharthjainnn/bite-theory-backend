@@ -105,6 +105,9 @@ export class DeliveryPartnerController {
    */
   @UseGuards(RiderAuthGuard)
   @Patch(':id/location')
+  /* POST too: the rider app's native on-duty service pings with Android's
+     HttpURLConnection, which cannot send PATCH. Same handler, same guard. */
+  @Post(':id/location')
   updateLocation(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { lat: number; lng: number },

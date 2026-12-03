@@ -80,6 +80,37 @@ export class DeliveryPartnerService {
 
   async updateLocation(id: number, lat: number, lng: number) {
     const item = await this.findOne(id);
+
+    /* The rider app's on-duty service pings every ~15s for the whole shift and
+       reads this reply: it rings the phone when a new order appears in
+       activeOrders (even with the app closed), and stops tracking once the
+       rider is offline with nothing left to deliver. */
+    let activeOrders: { id: number; orderNumber: string; status: string; accepted?: boolean }[] = [];
+    let shiftStatus = 'online';
+    try {
+      activeOrders = await this.dataSource.query(
+        `SELECT id, order_number AS "orderNumber", status,
+                (rider_accepted_at IS NOT NULL
+                  OR status IN ('out_for_delivery', 'arriving_soon')) AS accepted
+           FROM orders
+          WHERE delivery_partner_id = $1
+            AND status NOT IN ('delivered', 'cancelled')
+          ORDER BY id`, [id]);
+      const [r] = await this.dataSource.query(
+        `SELECT shift_status FROM delivery_partners WHERE id = $1`, [id]);
+      shiftStatus = r?.shift_status || 'online';
+    } catch {
+      /* older schema: fall back to the old behaviour (always store) */
+      activeOrders = [{ id: 0, orderNumber: '', status: 'unknown' }];
+    }
+
+    /* §3.3: an idle rider's position is not kept. Only store it while they
+       have an order to deliver; an idle ping only checks for new orders. */
+    if (!activeOrders.length) {
+      return { id: item.id, stored: false, shiftStatus, activeOrders };
+    }
+    activeOrders = activeOrders.filter((o) => o.id !== 0);
+
     Object.assign(item, { currentLat: lat, currentLng: lng, locationUpdatedAt: new Date() });
     const saved = await this.repo.save(item);
 
@@ -110,7 +141,7 @@ export class DeliveryPartnerService {
         }
       }
     } catch { /* never block a location ping on this */ }
-    return saved;
+    return { ...saved, stored: true, shiftStatus, activeOrders };
   }
 
   /* ── §4.2/§4.3/§4.4: earnings, COD cash-in-hand, delivery history ── */
