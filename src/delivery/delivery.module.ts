@@ -5,6 +5,7 @@ import { SettingsModule } from '../settings/settings.module';
 import { MailService } from '../common/mail.service';
 import { EtaModule } from './eta.module';
 import { NotifyModule } from '../notify/notify.module';
+import { IncentivesModule } from '../incentives/incentives.module';
 import { TripsService } from './trips.service';
 import { DispatchService } from './dispatch.service';
 import { OffersService } from './offers.service';
@@ -13,7 +14,7 @@ import { DeliveryController } from './delivery.controller';
 
 /** Trips, riders, dispatch suggestions, background loop, delivery report. */
 @Module({
-  imports: [OrdersModule, DeliveryPartnerModule, SettingsModule, EtaModule, NotifyModule],
+  imports: [OrdersModule, DeliveryPartnerModule, SettingsModule, EtaModule, NotifyModule, IncentivesModule],
   controllers: [DeliveryController],
   providers: [
     TripsService,

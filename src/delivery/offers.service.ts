@@ -5,11 +5,14 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { OrdersService } from '../orders/orders.service';
 import { NotifyService } from '../notify/notify.service';
+import { IncentivesService } from '../incentives/incentives.service';
+import { perOrderBonuses } from '../incentives/incentives.algo';
 import { EtaService } from './eta.service';
 import { TripsService } from './trips.service';
 import { haversineKm } from '../common/geo.util';
@@ -54,6 +57,8 @@ export interface RiderOfferView {
   /** where to collect it */
   pickup: Pick<PickupPoint, 'name' | 'address' | 'lat' | 'lng' | 'mapsUrl'> | null;
   /** ready-made lines for the phone's alarm notification */
+  /** incentive bonuses already inside `pay` (peak, rain, long distance) */
+  bonuses: { label: string; amount: number }[];
   alarmTitle: string;
   alarmText: string;
   items: number;
@@ -83,6 +88,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
     private readonly trips: TripsService,
     private readonly eta: EtaService,
     private readonly notify: NotifyService,
+    @Optional() private readonly incentives?: IncentivesService,
   ) {}
 
   onModuleInit() {
@@ -313,6 +319,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
     const pick = await pickupPoint(this.ds).catch(() => null);
     const pickup = pick ? { name: pick.name, address: pick.address, lat: pick.lat, lng: pick.lng, mapsUrl: pick.mapsUrl } : null;
     const defaultPrep = Number(settings.avgPrepMinutes) || 20;
+    const schemes = this.incentives ? await this.incentives.schemes() : [];
     return rows.map((o: any) => {
       const km = o.distance_km != null
         ? Number(o.distance_km)
@@ -324,17 +331,22 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       const readyAt = TripsService.readyAtOf(o, defaultPrep, now);
       const addon = o.addon_trip_id != null;
       const extraKm = o.extra_km != null ? Number(o.extra_km) : null;
-      const pay = offerPay(Number(settings.riderBaseFare) || 0, Number(settings.riderPerKmPay) || 0, km, Number(o.tip) || 0)
-        + (addon ? Number(cfg.batchBonus) || 0 : 0);
+      /* Phase 2: peak / rain / long-distance bonuses the rider gets if they take it now. */
+      const bonuses = perOrderBonuses(schemes, { at: new Date(now), distanceKm: km })
+        .map((b) => ({ label: b.label, amount: b.amount }));
+      const bonus = bonuses.reduce((t, b) => t + b.amount, 0);
+      const pay = Math.round((offerPay(Number(settings.riderBaseFare) || 0, Number(settings.riderPerKmPay) || 0, km, Number(o.tip) || 0)
+        + (addon ? Number(cfg.batchBonus) || 0 : 0) + bonus) * 100) / 100;
       const readyIn = Math.max(0, Math.round((readyAt - now) / 60_000));
       const money = cash > 0 ? `Collect ₹${Math.round(cash)} cash` : 'Paid online';
+      const bonusText = bonuses.length ? ` · incl. ${bonuses.map((b) => `₹${b.amount} ${b.label}`).join(' + ')}` : '';
       const alarmTitle = addon
         ? `On your route: ${o.order_number} · +₹${pay}`
         : `New order ${o.order_number} · earn ₹${pay}`;
       const alarmText = addon
-        ? `${extraKm ? `+${extraKm} km on your trip` : 'On the way of your trip'} · ${money} · same pickup`
+        ? `${extraKm ? `+${extraKm} km on your trip` : 'On the way of your trip'} · ${money} · same pickup${bonusText}`
         : `Pick up at ${pickup?.name || 'the kitchen'}${km != null ? ` · ${km} km to customer` : ''} · ${money}`
-          + (readyIn ? ` · ready in ${readyIn} min` : ' · food ready');
+          + (readyIn ? ` · ready in ${readyIn} min` : ' · food ready') + bonusText;
       return {
         orderId: Number(o.order_id),
         orderNumber: o.order_number,
@@ -345,6 +357,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         distanceKm: km,
         cashToCollect: Math.round(cash),
         pay,
+        bonuses,
         addon,
         extraKm,
         pickup,
@@ -405,6 +418,9 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         : null;
       await this.orders.assignRider(orderId, riderId,
         { source: 'offer', tripId: addonTrip ? Number(addonTrip.id) : undefined });
+      /* The claim above set the rider before assignRider ran, so it saw "same
+         rider": price this rider's bonuses fresh (not an earlier rider's). */
+      await this.incentives?.quoteOrder(orderId);
       await this.ds.query(
         `UPDATE orders SET rider_accepted_at = COALESCE(rider_accepted_at, now()) WHERE id = $1`, [orderId]);
       /* An add-on joining a trip whose rider is already at the store: so is this bag. */

@@ -52,6 +52,7 @@ import { DeliveryModule } from './delivery/delivery.module';
 import { NotifyModule } from './notify/notify.module';
 import { StorefrontModule } from './storefront/storefront.module';
 import { PosModule } from './pos/pos.module';
+import { IncentivesModule } from './incentives/incentives.module';
 
 @Module({
   imports: [
@@ -116,6 +117,7 @@ import { PosModule } from './pos/pos.module';
     NotifyModule,
     StorefrontModule,
     PosModule,
+    IncentivesModule,
   ],
   controllers: [AppController],
   providers: [

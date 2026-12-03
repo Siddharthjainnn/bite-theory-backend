@@ -1,10 +1,11 @@
-import { ForbiddenException, Logger,
+import { ForbiddenException, Logger, Optional,
   Injectable, NotFoundException, BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Order } from './order.entity';
 import { pickupPoint } from '../common/pickup.util';
+import { IncentivesService } from '../incentives/incentives.service';
 import { OrderStatusHistory } from './order-status-history.entity';
 import {
   CreateOrderDto, UpdateOrderDto, UpdateOrderStatusDto, CheckoutDto, CreatePaymentDto,
@@ -48,6 +49,7 @@ export class OrdersService {
     private readonly partners: DeliveryPartnerService,
     private readonly eta: EtaService,
     private readonly notify: NotifyService,
+    @Optional() private readonly incentives?: IncentivesService,
   ) {}
 
   async findAll(filters: { userId?: number; deliveryPartnerId?: number; active?: boolean } = {}) {
@@ -207,7 +209,8 @@ export class OrdersService {
 
     /* A new rider must accept it (their phone rings); a re-save for the same
        rider keeps their earlier answer. */
-    if (Number(order.deliveryPartnerId) !== partnerId) order.riderAcceptedAt = null;
+    const riderChanged = Number(order.deliveryPartnerId) !== partnerId;
+    if (riderChanged) order.riderAcceptedAt = null;
     order.riderRejectedNote = null;
     order.deliveryPartnerId = partnerId;
     /* Switching from a Porter booking to our own rider: the order is ours to
@@ -236,6 +239,9 @@ export class OrdersService {
     }
     await refreshRiderAvailability(this.dataSource, partnerId);
     await refreshRiderAvailability(this.dataSource, previousRider);
+    /* Phase 2: fix this order's per-order bonuses (peak / rain / long
+       distance) for the rider taking it, so they are what the offer showed. */
+    if (this.incentives) await this.incentives.quoteOrder(orderId, !riderChanged);
 
     const by = opts.source === 'auto' ? 'auto-dispatch'
       : opts.source === 'offer' ? 'accepting the ring offer' : 'admin';
@@ -2197,6 +2203,8 @@ export class OrdersService {
             `UPDATE rider_earnings SET batch_bonus = $2, total = total + $2
               WHERE order_id = $1 AND COALESCE(batch_bonus, 0) = 0`, [id, bonus]);
         }
+        /* Phase 2: incentive bonuses (per-order, wait pay, target slabs). */
+        await this.incentives?.onDelivered(id, Number(order.deliveryPartnerId));
       }
       /* "Delivered" must reach the customer before "sorry, ₹30 added", so queue
          it now (the later call at the end is a no-op thanks to its dedupe key). */

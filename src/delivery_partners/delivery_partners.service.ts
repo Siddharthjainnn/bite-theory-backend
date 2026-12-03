@@ -1,3 +1,4 @@
+import { ist, istMidnight } from '../incentives/incentives.algo';
 import { Injectable, NotFoundException, UnauthorizedException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -147,14 +148,34 @@ export class DeliveryPartnerService {
   /* ── §4.2/§4.3/§4.4: earnings, COD cash-in-hand, delivery history ── */
   async earnings(id: number) {
     await this.findOne(id); // 404 if no such rider
+    /* Days and weeks in India time: date_trunc on Neon's UTC clock started
+       "today" at 5:30 am, so late-night deliveries landed on the wrong day. */
+    const now = ist(new Date());
+    const dayFrom = istMidnight(now.date);
+    const weekFrom = istMidnight(now.weekStart);
     const [today] = await this.dataSource.query(
       `SELECT COALESCE(SUM(total),0)::numeric AS amount, COUNT(*)::int AS deliveries
          FROM rider_earnings
-        WHERE delivery_partner_id = $1 AND created_at >= date_trunc('day', now())`, [id]);
+        WHERE delivery_partner_id = $1 AND created_at >= $2`, [id, dayFrom]);
     const [week] = await this.dataSource.query(
       `SELECT COALESCE(SUM(total),0)::numeric AS amount, COUNT(*)::int AS deliveries
          FROM rider_earnings
-        WHERE delivery_partner_id = $1 AND created_at >= date_trunc('week', now())`, [id]);
+        WHERE delivery_partner_id = $1 AND created_at >= $2`, [id, weekFrom]);
+    /* Phase 2: incentive bonuses (targets, peak, rain, wait pay) */
+    let bonusToday = 0; let bonusWeek = 0;
+    const bonusByOrder = new Map<number, number>();
+    try {
+      const [b] = await this.dataSource.query(
+        `SELECT COALESCE(SUM(amount) FILTER (WHERE created_at >= $2),0)::numeric AS today,
+                COALESCE(SUM(amount) FILTER (WHERE created_at >= $3),0)::numeric AS week
+           FROM rider_bonus_ledger WHERE rider_id = $1`, [id, dayFrom, weekFrom]);
+      bonusToday = Number(b.today); bonusWeek = Number(b.week);
+      const per = await this.dataSource.query(
+        `SELECT order_id, SUM(amount)::numeric AS v FROM rider_bonus_ledger
+          WHERE rider_id = $1 AND order_id IS NOT NULL AND ref NOT LIKE 'd:%' AND ref NOT LIKE 'w:%'
+          GROUP BY order_id`, [id]);
+      for (const r of per) bonusByOrder.set(Number(r.order_id), Number(r.v));
+    } catch { /* incentives not migrated yet */ }
     /* COD cash in hand = actual CASH the rider collected − deposits.
        Bug #35: an order can be part-paid by wallet, so the rider only
        collects (total − wallet_used) in cash, not the full total. Counting
@@ -172,6 +193,7 @@ export class DeliveryPartnerService {
       `SELECT e.order_id AS "orderId", o.order_number AS "orderNumber",
               e.base_fare AS "baseFare", e.distance_pay AS "distancePay",
               e.tip, e.total, e.created_at AS "createdAt",
+              COALESCE(e.batch_bonus, 0) AS "batchBonus",
               /* Bug #64/#65: show the real per-order value + how it was paid,
                  so every delivery no longer displays the same flat payout. */
               o.total AS "orderValue",
@@ -185,8 +207,8 @@ export class DeliveryPartnerService {
     const cashInHand = Math.max(0, Number(cod.collected) - Number(dep.deposited));
     const cap = DeliveryPartnerService.cashCap();
     return {
-      today: { amount: Number(today.amount), deliveries: today.deliveries },
-      week: { amount: Number(week.amount), deliveries: week.deliveries },
+      today: { amount: Number(today.amount) + bonusToday, deliveries: today.deliveries, bonus: bonusToday },
+      week: { amount: Number(week.amount) + bonusWeek, deliveries: week.deliveries, bonus: bonusWeek },
       cashInHand,
       codCollected: Number(cod.collected),
       codDeposited: Number(dep.deposited),
@@ -194,7 +216,8 @@ export class DeliveryPartnerService {
       cashCap: cap,
       cashCapReached: cashInHand >= cap,
       cashHeadroom: Math.max(0, cap - cashInHand),
-      history,
+      /* per order: the incentive bonus it earned (peak, rain, distance, wait) */
+      history: history.map((h: any) => ({ ...h, bonus: bonusByOrder.get(Number(h.orderId)) || 0 })),
     };
   }
 
