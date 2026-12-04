@@ -282,7 +282,8 @@ export class IncentivesService {
     const [p] = await this.ds.query(
       `SELECT COALESCE(SUM(amount),0)::numeric AS sent, COALESCE(SUM(cash_adjusted),0)::numeric AS adj,
               MAX(created_at) AS "lastAt"
-         FROM rider_payouts WHERE rider_id = $1 AND week_start = $2`, [riderId, weekStart])
+         FROM rider_payouts WHERE rider_id = $1 AND week_start = $2
+          AND status NOT IN ('failed', 'reversed', 'cancelled')`, [riderId, weekStart])
       .catch(() => [{ sent: 0, adj: 0, lastAt: null }]);
     const deliveryPay = Number(e.pay);
     const bonuses = Number(b.v);

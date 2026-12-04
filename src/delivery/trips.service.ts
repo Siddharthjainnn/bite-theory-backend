@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { riderBalances } from '../riderpay/balance';
+import { exposure, owedToRider } from '../riderpay/settle.algo';
 import { pickupPoint } from '../common/pickup.util';
 import { OrdersService } from '../orders/orders.service';
 import { DeliveryPartnerService } from '../delivery_partners/delivery_partners.service';
@@ -112,6 +114,10 @@ export class TripsService {
       today.map((r: any) => [Number(r.rider_id), Number(r.n)]),
     );
 
+    /* Daily pay: cash is netted against unpaid pay. Headroom is on what the
+       rider owes after that; owedToRider lets dispatch send COD to riders we
+       already owe (they keep the cash as pay, nobody has to settle). */
+    const bals = await riderBalances(this.ds, riders.map((r: any) => Number(r.id))).catch(() => new Map());
     const out: RiderStatus[] = [];
     for (const r of riders) {
       const id = Number(r.id);
@@ -155,7 +161,8 @@ export class TripsService {
         label = 'Offline';
       }
 
-      const cash = await this.partners.cashInHand(id).catch(() => 0);
+      const bal = bals.get(id) || { cash: 0, due: 0 };
+      const cash = exposure(bal.cash, bal.due);
       out.push({
         id,
         name: r.name || `Rider #${id}`,
@@ -167,6 +174,7 @@ export class TripsService {
         label,
         tripId,
         cashHeadroom: Math.max(0, cap - cash),
+        owedToRider: owedToRider(bal.cash, bal.due),
         deliveriesToday: done.get(id) || 0,
         stopsLeft: onRoad.length,
         plannedOrders: planned.length,

@@ -37,6 +37,8 @@ export interface OfferSettings {
   onTripWithinMin: number;
   /** an "on your route" add-on rings only the rider holding that trip for this long */
   addonSec: number;
+  /** cash-smart: a COD order counts this many minutes "closer" for a rider we owe at least its cash */
+  cashSmartMin: number;
 }
 
 export const DEFAULT_OFFER_SETTINGS: OfferSettings = {
@@ -45,6 +47,7 @@ export const DEFAULT_OFFER_SETTINGS: OfferSettings = {
   alertSec: 120,
   onTripWithinMin: 15,
   addonSec: 20,
+  cashSmartMin: 3,
 };
 
 export interface OfferRider extends RiderView {
@@ -80,9 +83,13 @@ export function rankForOffer<T extends OfferRider>(
   s: OfferSettings = DEFAULT_OFFER_SETTINGS,
 ): T[] {
   const target = readyAt - 2 * MIN;
+  /* Cash-smart: a rider we already owe ≥ this order's cash keeps it as pay at
+     the daily run, so nobody has to settle anything. Prefer them a little. */
+  const smart = (r: OfferRider) =>
+    codAmount > 0 && (r.owedToRider ?? 0) >= codAmount ? s.cashSmartMin ?? 3 : 0;
   const cost = (r: OfferRider) => {
     const d = (Math.max(r.availableAt, now) - target) / MIN;
-    return d > 0 ? d * 2 : -d;
+    return (d > 0 ? d * 2 : -d) - smart(r);
   };
   return riders
     .filter((r) => offerEligible(r, codAmount, now, s))

@@ -31,6 +31,7 @@ export class AdminWriteGuard implements CanActivate {
     { method: 'POST', path: /^\/orders\/delivery-quote$/ },  // read-only delivery price/zone estimate
     { method: 'POST', path: /^\/orders\/create-payment$/ },  // open razorpay order
     { method: 'POST', path: /^\/orders\/razorpay-webhook$/ }, // Razorpay server → us (signature-verified in controller)
+    { method: 'POST', path: /^\/rider-pay\/razorpayx-webhook$/ }, // RazorpayX payout status → us (signature-verified)
     { method: 'POST', path: /^\/notify\/whatsapp\/webhook$/ }, // Meta → us (X-Hub-Signature-256 verified in controller)
     { method: 'POST', path: /^\/storefront\/launch\/notify$/ }, // "Notify me on opening day" (5/min, unique by phone)
     { method: 'POST', path: /^\/orders\/[^/]+\/cancel$/ },      // customer cancels own order (user-token verified)
@@ -84,6 +85,8 @@ export class AdminWriteGuard implements CanActivate {
     { method: 'POST', path: /^\/delivery\/offers\/[^/]+\/(accept|decline)$/ }, // answer a ring offer
     { method: 'PATCH', path: /^\/delivery\/riders\/me\/shift$/ },        // go online / offline
     { method: 'PATCH', path: /^\/delivery\/trips\/[^/]+\/pickup$/ },      // picked up every bag on the trip
+    { method: 'PUT', path: /^\/rider-pay\/me\/vpa$/ },                    // where to send my daily pay
+    { method: 'POST', path: /^\/rider-pay\/me\/(deposit\/upi|deposit\/upi\/verify|handover|handover\/cancel)$/ }, // hand in COD cash
   ];
 
   canActivate(context: ExecutionContext): boolean {

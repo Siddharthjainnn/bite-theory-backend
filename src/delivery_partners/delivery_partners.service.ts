@@ -1,4 +1,6 @@
 import { ist, istMidnight } from '../incentives/incentives.algo';
+import { riderBalance, riderBalances } from '../riderpay/balance';
+import { exposure } from '../riderpay/settle.algo';
 import { Injectable, NotFoundException, UnauthorizedException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -206,6 +208,9 @@ export class DeliveryPartnerService {
         ORDER BY e.created_at DESC LIMIT 30`, [id]);
     const cashInHand = Math.max(0, Number(cod.collected) - Number(dep.deposited));
     const cap = DeliveryPartnerService.cashCap();
+    /* Daily pay: the limit applies to cash owed AFTER netting unpaid pay. */
+    const bal = await riderBalance(this.dataSource, id);
+    const owes = exposure(cashInHand, bal.due);
     return {
       today: { amount: Number(today.amount) + bonusToday, deliveries: today.deliveries, bonus: bonusToday },
       week: { amount: Number(week.amount) + bonusWeek, deliveries: week.deliveries, bonus: bonusWeek },
@@ -214,8 +219,10 @@ export class DeliveryPartnerService {
       codDeposited: Number(dep.deposited),
       /* The rider needs to SEE the wall coming, not hit it mid-shift. */
       cashCap: cap,
-      cashCapReached: cashInHand >= cap,
-      cashHeadroom: Math.max(0, cap - cashInHand),
+      cashCapReached: owes >= cap,
+      cashHeadroom: Math.max(0, cap - owes),
+      unpaidPay: bal.due,
+      cashOwed: owes,
       /* per order: the incentive bonus it earned (peak, rain, distance, wait) */
       history: history.map((h: any) => ({ ...h, bonus: bonusByOrder.get(Number(h.orderId)) || 0 })),
     };
@@ -227,7 +234,13 @@ export class DeliveryPartnerService {
     return Number.isFinite(n) && n > 0 ? n : 3000;
   }
 
-  /** Undeposited cash for one rider. Used by the assignment cap. */
+  /** Cash the rider owes after netting unpaid pay (daily pay). Used by the cash cap. */
+  async cashExposure(riderId: number): Promise<number> {
+    const b = await riderBalance(this.dataSource, riderId);
+    return exposure(b.cash, b.due);
+  }
+
+  /** Undeposited cash for one rider (gross, before netting pay). */
   async cashInHand(riderId: number): Promise<number> {
     const [c] = await this.dataSource.query(
       `SELECT COALESCE(SUM(amount),0)::numeric AS v
@@ -268,8 +281,12 @@ export class DeliveryPartnerService {
          ) d ON d.delivery_partner_id = dp.id
         ORDER BY "cashInHand" DESC`);
 
+    const bals = await riderBalances(this.dataSource);
     return rows.map((r: any) => {
-      const cash = Number(r.cashInHand);
+      const gross = Number(r.cashInHand);
+      const due = bals.get(Number(r.id))?.due || 0;
+      /* risk is judged on what the rider owes after their unpaid pay */
+      const cash = exposure(gross, due);
       const days = r.lastDepositAt
         ? Math.floor((Date.now() - new Date(r.lastDepositAt).getTime()) / 86400000)
         : null;
@@ -277,12 +294,14 @@ export class DeliveryPartnerService {
         ...r,
         collected: Number(r.collected),
         deposited: Number(r.deposited),
-        cashInHand: cash,
+        cashInHand: gross,
+        unpaidPay: due,
+        cashOwed: cash,
         cashCap: cap,
         blocked: cash >= cap,
         daysSinceDeposit: days,
         /* A rider sitting on cash for days is the signal, not the total. */
-        risk: cash >= cap ? 'blocked' : (days !== null && days >= 3) || cash >= cap * 0.7 ? 'watch' : 'ok',
+        risk: cash >= cap ? 'blocked' : (cash > 0 && days !== null && days >= 3) || cash >= cap * 0.7 ? 'watch' : 'ok',
       };
     });
   }

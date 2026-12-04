@@ -6,6 +6,7 @@ import { Repository, DataSource } from 'typeorm';
 import { Order } from './order.entity';
 import { pickupPoint } from '../common/pickup.util';
 import { IncentivesService } from '../incentives/incentives.service';
+import { RiderPayService } from '../riderpay/riderpay.service';
 import { OrderStatusHistory } from './order-status-history.entity';
 import {
   CreateOrderDto, UpdateOrderDto, UpdateOrderStatusDto, CheckoutDto, CreatePaymentDto,
@@ -50,6 +51,7 @@ export class OrdersService {
     private readonly eta: EtaService,
     private readonly notify: NotifyService,
     @Optional() private readonly incentives?: IncentivesService,
+    @Optional() private readonly riderPay?: RiderPayService,
   ) {}
 
   async findAll(filters: { userId?: number; deliveryPartnerId?: number; active?: boolean } = {}) {
@@ -195,11 +197,13 @@ export class OrdersService {
       `SELECT 1 FROM payments
         WHERE order_id = $1 AND method = 'cod' AND status = 'pending' LIMIT 1`, [orderId]);
     if (cod.length) {
-      const cash = await this.partners.cashInHand(partnerId);
+      /* Daily pay: cash the rider holds is netted against pay we owe them, so
+         the cap applies to what they actually owe (cash − unpaid pay). */
+      const cash = await this.partners.cashExposure(partnerId);
       const cap = DeliveryPartnerService.cashCap();
       if (cash >= cap) {
         throw new BadRequestException(
-          `${rider[0].name} is holding ₹${cash.toFixed(0)} in undeposited cash (cap ₹${cap}). ` +
+          `${rider[0].name} owes ₹${cash.toFixed(0)} of cash after their pay (cap ₹${cap}). ` +
           `Take their deposit, or assign a rider with room. They can still take prepaid orders.`);
       }
     }
@@ -1748,6 +1752,10 @@ export class OrdersService {
 
       if (event?.event !== 'payment.captured') return { ok: true, ignored: event?.event };
       const payment = event?.payload?.payment?.entity;
+      /* A rider paying their COD cash by UPI from the rider app (not a customer order). */
+      if (payment?.notes?.kind === 'rider_deposit' && this.riderPay) {
+        return await this.riderPay.settleUpi(String(payment.order_id), String(payment.id), Number(payment.amount));
+      }
       const paymentId: string = payment?.id;
       const rzpOrderId: string = payment?.order_id;
       if (!paymentId || !rzpOrderId) return { ok: true, ignored: 'no payment entity' };
@@ -2104,13 +2112,13 @@ export class OrdersService {
         `SELECT 1 FROM payments
           WHERE order_id = $1 AND method = 'cod' AND status = 'pending' LIMIT 1`, [id]);
       if (codPending.length) {
-        const cash = await this.partners.cashInHand(Number(order.deliveryPartnerId));
+        const cash = await this.partners.cashExposure(Number(order.deliveryPartnerId));
         const cap = DeliveryPartnerService.cashCap();
         const collecting = Math.max(
           Number(order.total) - Number(order.walletUsed || 0), 0);
         if (cash + collecting > cap) {
           throw new BadRequestException(
-            `Cash limit reached. You are holding ₹${cash.toFixed(0)} and this ` +
+            `Cash limit reached. You owe ₹${cash.toFixed(0)} after your pay and this ` +
             `order adds ₹${collecting.toFixed(0)} (cap ₹${cap}). Ask the ` +
             `customer to pay by UPI QR, or deposit your cash at the kitchen first.`);
         }

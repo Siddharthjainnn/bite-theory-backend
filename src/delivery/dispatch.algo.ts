@@ -611,6 +611,8 @@ export interface RiderView {
   availableAt: number; // ms: when they can next leave the kitchen with food
   cashHeadroom: number; // ₹ more cash they may hold
   deliveriesToday: number;
+  /** ₹ we owe the rider after netting their cash (daily pay); cash-smart dispatch */
+  owedToRider?: number;
 }
 
 /**

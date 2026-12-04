@@ -142,3 +142,25 @@ describe('insertionExtraKm', () => {
     expect(insertionExtraKm(store, [north], south)).toBeGreaterThan(2.5);
   });
 });
+
+describe('cash-smart dispatch', () => {
+  const R = (id: number, over: Record<string, unknown> = {}) => ({
+    id, name: `r${id}`, state: 'at_kitchen' as const, availableAt: NOW, cashHeadroom: 3000,
+    deliveriesToday: 0, capacity: 2, plannedOrders: 0, ...over,
+  });
+  it('a COD order goes first to the rider we already owe at least its cash', () => {
+    const a = R(1, { deliveriesToday: 0, owedToRider: 0 });
+    const b = R(2, { deliveriesToday: 3, owedToRider: 400 });
+    expect(rankForOffer([a, b], NOW + 10 * 60_000, 300, NOW).map((r) => r.id)).toEqual([2, 1]);
+  });
+  it('prepaid orders ignore it', () => {
+    const a = R(1, { deliveriesToday: 0, owedToRider: 0 });
+    const b = R(2, { deliveriesToday: 3, owedToRider: 400 });
+    expect(rankForOffer([a, b], NOW + 10 * 60_000, 0, NOW).map((r) => r.id)).toEqual([1, 2]);
+  });
+  it('never beats a rider who is much closer to on time', () => {
+    const near = R(1, { availableAt: NOW });
+    const far = R(2, { availableAt: NOW + 30 * 60_000, owedToRider: 1000 });
+    expect(rankForOffer([near, far], NOW + 10 * 60_000, 300, NOW)[0].id).toBe(1);
+  });
+});
