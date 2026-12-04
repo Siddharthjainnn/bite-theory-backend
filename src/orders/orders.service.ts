@@ -1125,7 +1125,9 @@ export class OrdersService {
   static freeDeliveryThreshold(cfg: any, distanceKm: number | null): number {
     const flat = Number(cfg.freeDeliveryAbove) || 250;
     if (distanceKm == null) return flat;
-    const base = 250;   // free-above for the first 0–2 km band
+    /* The first 0–2 km band is the admin's "Free delivery above" (the amount
+       the storefront advertises); it was a hard-coded ₹250 before. */
+    const base = flat;
     const step = 100;   // added per extra 2 km band
     const band = Math.floor(Math.max(0, distanceKm - 0.0001) / 2); // 0 for 0–2, 1 for 2–4, …
     return base + band * step;
@@ -1198,7 +1200,7 @@ export class OrdersService {
 
     // Distance-based free-delivery threshold: nearer customers unlock free
     // delivery on smaller orders, farther ones need a bigger order.
-    //   0–2 km → ₹250, 2–4 km → ₹350, 4–6 km → ₹450, … (+₹100 per 2 km band).
+    //   0–2 km → "free above" (e.g. ₹299), 2–4 km → +₹100, 4–6 km → +₹200, …
     // Falls back to the flat freeDeliveryAbove when distance isn't known yet.
     const freeThreshold = OrdersService.freeDeliveryThreshold(cfg, distanceKm);
     if (netSubtotal >= freeThreshold) {
