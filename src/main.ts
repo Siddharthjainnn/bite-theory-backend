@@ -1,11 +1,15 @@
 
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import * as express from 'express';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { rawBody: true }); // rawBody needed for Razorpay webhook signature
   app.setGlobalPrefix('api');
+  // Rider KYC photos arrive as raw image bytes (no base64, no multipart), max 4 MB.
+  app.use(/^\/api\/rider-onboarding\/\d+\/documents\/[a-z_]+$/,
+    express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '4mb' }));
   // Lock CORS to known frontends via env (comma-separated).
   // Falls back to allow-all if CORS_ORIGINS is not set (dev convenience).
   const origins = (process.env.CORS_ORIGINS || '')
