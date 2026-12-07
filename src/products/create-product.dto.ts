@@ -10,6 +10,10 @@ export class CreateProductDto {
   @IsNumber()
   categoryId: number;
 
+  /** which brand's menu (default: the brand the admin is working on) */
+  @IsOptional() @IsInt() @Min(1)
+  brandId?: number;
+
   @IsOptional() @IsString()
   description?: string;
 

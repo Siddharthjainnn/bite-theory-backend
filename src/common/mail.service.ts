@@ -10,6 +10,8 @@ import { Injectable, Logger } from '@nestjs/common';
  *
  * Requires: npm install nodemailer   (backend repo)
  */
+const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -75,6 +77,7 @@ export class MailService {
     orderNumber: string; total: number;
     items: { productName: string; quantity: number; lineTotal: number }[];
     deliveryAddress?: string | null;
+    brandName?: string;
   }) {
     const rows = o.items
       .map((i) => `<tr><td style="padding:4px 8px">${i.productName} × ${i.quantity}</td>
@@ -89,16 +92,16 @@ export class MailService {
               <td style="padding:8px;text-align:right;font-weight:bold;border-top:1px dashed #ccc">₹${o.total}</td></tr>
         </table>
         ${o.deliveryAddress ? `<p style="color:#666;font-size:13px">📍 ${o.deliveryAddress}</p>` : ''}
-        <p style="color:#999;font-size:12px">Bites Theory — thanks for ordering!</p>
+        <p style="color:#999;font-size:12px">${esc(o.brandName || 'Bites Theory')} — thanks for ordering!</p>
       </div>`;
   }
 
-  statusHtml(orderNumber: string, title: string, body: string) {
+  statusHtml(orderNumber: string, title: string, body: string, brandName = 'Bites Theory') {
     return `
       <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto">
         <h2 style="color:#0D3B2E">${title}</h2>
         <p>Order <b>${orderNumber}</b>: ${body}</p>
-        <p style="color:#999;font-size:12px">Bites Theory</p>
+        <p style="color:#999;font-size:12px">${esc(brandName)}</p>
       </div>`;
   }
 

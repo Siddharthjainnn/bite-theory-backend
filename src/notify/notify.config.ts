@@ -259,3 +259,24 @@ export const PERMANENT_ERRORS = [
 export function isPermanentError(code?: number | null): boolean {
   return code != null && PERMANENT_ERRORS.includes(Number(code));
 }
+
+/**
+ * Multi-brand: each brand has its own approved WhatsApp templates, named with
+ * its prefix (bt_order_placed → pp_order_placed for Pearl Platter). Same
+ * variables, the brand's own name in the text. Submit these in Meta Business
+ * Manager → WhatsApp Manager → Message templates (category Utility, English)
+ * before launch: until they are approved, Meta rejects the send and the
+ * outbox records the failure (orders are never blocked).
+ */
+export function brandTemplate(name: string, prefix: string | null | undefined): string {
+  const p = String(prefix || 'bt').toLowerCase();
+  return p === 'bt' ? name : name.replace(/^bt_/, `${p}_`);
+}
+
+export const PEARL_PLATTER_TEMPLATES = {
+  pp_order_placed: 'Hi {{1}}, thanks for ordering from Pearl Platter! Your order {{2}} for ₹{{3}} is confirmed. Expected delivery: {{4}}. Track your order here: {{5}} — Team Pearl Platter',
+  pp_order_update: 'Hi {{1}}, an update on your Pearl Platter order {{2}}: {{3}}. Track your order here: {{4}} — Team Pearl Platter',
+  pp_order_delayed: 'Hi {{1}}, sorry, your Pearl Platter order {{2}} is running a little late. It is now expected around {{3}}. We are getting it to you as fast as we can.',
+  pp_outlet_open: 'Hi {{1}}, Pearl Platter is now open in {{2}}! Order Italian, Indian, Continental, shakes, cakes and bakes: {{3}} — Team Pearl Platter',
+};
+

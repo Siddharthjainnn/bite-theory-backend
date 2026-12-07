@@ -4,16 +4,19 @@ import { Repository } from 'typeorm';
 import { Banner } from './banner.entity';
 import { CreateBannerDto } from './create-banner.dto';
 import { UpdateBannerDto } from './update-banner.dto';
+import { BrandsService } from '../brands/brands.service';
 
 @Injectable()
 export class BannerService {
   constructor(
     @InjectRepository(Banner)
     private readonly repo: Repository<Banner>,
+    private readonly brands: BrandsService,
   ) {}
 
-  findAll() {
-    return this.repo.find({ order: { id: 'DESC' } });
+  async findAll(req?: any) {
+    const brandId = await this.brands.scope(req);
+    return this.repo.find({ where: brandId == null ? {} : { brandId }, order: { id: 'DESC' } });
   }
 
   async findOne(id: number) {
@@ -22,8 +25,9 @@ export class BannerService {
     return item;
   }
 
-  create(dto: CreateBannerDto) {
-    const item = this.repo.create(dto as Partial<Banner>);
+  async create(dto: CreateBannerDto, req?: any) {
+    const brandId = dto.brandId ?? (await this.brands.forRequest(req)).id;
+    const item = this.repo.create({ ...(dto as Partial<Banner>), brandId });
     return this.repo.save(item);
   }
 

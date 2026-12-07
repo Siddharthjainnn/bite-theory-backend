@@ -23,11 +23,13 @@ export class CouponService {
   }
 
   /** Validate a coupon code for a given subtotal (no usage bump here). */
-  async validate(code: string, subtotal: number, userId?: number) {
-    const coupon = await this.repo
+  async validate(code: string, subtotal: number, userId?: number, brandId?: number) {
+    let coupon = await this.repo
       .createQueryBuilder('c')
       .where('UPPER(c.code) = UPPER(:code)', { code: (code || '').trim() })
       .getOne();
+    /* a brand's coupon only works on that brand's site (NULL = both) */
+    if (coupon && brandId != null && coupon.brandId != null && Number(coupon.brandId) !== Number(brandId)) coupon = null;
     let usedByUser = 0;
     if (coupon && userId) {
       const r = await this.repo.query(

@@ -41,6 +41,7 @@ import { PermissionModule } from './permissions/permissions.module';
 import { AdminUserModule } from './admin_users/admin_users.module';
 import { AuditLogModule } from './audit_logs/audit_logs.module';
 import { SettingsModule } from './settings/settings.module';
+import { BrandsModule } from './brands/brands.module';
 import { ThaliModule } from './thali/thali.module';
 import { ScratchModule } from './scratch/scratch.module';
 import { FlashModule } from './flash/flash.module';
@@ -109,6 +110,7 @@ import { RiderPayModule } from './riderpay/riderpay.module';
     AuditLogModule,
     UploadModule,
     SettingsModule,
+    BrandsModule,
     ThaliModule,
     ScratchModule,
     FlashModule,

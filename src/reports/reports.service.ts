@@ -30,6 +30,8 @@ export interface ReportFilters {
   status?: string;
   riderId?: number;
   couponCode?: string;
+  /** multi-brand: 1 Bites Theory, 2 Pearl Platter; empty = both */
+  brandId?: number;
 }
 
 @Injectable()
@@ -54,6 +56,7 @@ export class ReportsService {
     if (opts.deliveredOnly) conds.push(`${a}.status = 'delivered'`);
     else if (f.status) { conds.push(`${a}.status = $${i++}`); params.push(f.status); }
     if (f.riderId) { conds.push(`${a}.delivery_partner_id = $${i++}`); params.push(f.riderId); }
+    if (f.brandId) { conds.push(`${a}.brand_id = $${i++}`); params.push(f.brandId); }
 
     return { sql: conds.join(' AND '), params, next: i };
   }

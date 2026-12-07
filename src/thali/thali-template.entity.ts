@@ -28,4 +28,8 @@ export class ThaliTemplate {
 
   @OneToMany(() => ThaliSection, (s) => s.template, { cascade: false })
   sections: ThaliSection[];
+
+  /* multi-brand: 1 = Bites Theory, 2 = Pearl Platter */
+  @Column({ name: 'brand_id', type: 'smallint', default: 1 })
+  brandId: number;
 }

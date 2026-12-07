@@ -12,6 +12,7 @@ import { Request, Response } from 'express';
 import { AdminAuthGuard } from '../common/admin-auth.guard';
 import { authUidFromReq } from '../common/req-auth.util';
 import { StorefrontService } from './storefront.service';
+import { BrandsService } from '../brands/brands.service';
 
 /**
  * /api/storefront
@@ -24,15 +25,15 @@ import { StorefrontService } from './storefront.service';
  */
 @Controller('storefront')
 export class StorefrontController {
-  constructor(private readonly service: StorefrontService) {}
+  constructor(private readonly service: StorefrontService, private readonly brands: BrandsService) {}
 
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('launch/notify')
-  notify(
+  async notify(
     @Body() body: { phone?: unknown; name?: unknown },
     @Req() req: Request,
   ) {
-    return this.service.subscribe(body, authUidFromReq(req));
+    return this.service.subscribe(body, authUidFromReq(req), (await this.brands.forRequest(req)).id);
   }
 
   @Get('outlets')
@@ -42,13 +43,13 @@ export class StorefrontController {
 
   @UseGuards(AdminAuthGuard)
   @Get('launch/subscribers')
-  subscribers() {
-    return this.service.stats();
+  async subscribers(@Req() req: Request) {
+    return this.service.stats((await this.brands.forRequest(req)).id);
   }
 
   @UseGuards(AdminAuthGuard)
   @Get('launch/subscribers.csv')
-  async csv(@Res() res: Response) {
+  async csv(@Res() res: Response, @Req() req: Request) {
     res
       .status(200)
       .type('text/csv')
@@ -56,6 +57,6 @@ export class StorefrontController {
         'Content-Disposition',
         'attachment; filename="opening-day-list.csv"',
       );
-    res.send(await this.service.csv());
+    res.send(await this.service.csv((await this.brands.forRequest(req)).id));
   }
 }

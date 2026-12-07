@@ -1,6 +1,7 @@
 import {
-  Controller, Get, Post, Patch, Delete, Param, Body, ParseIntPipe,
+  Controller, Get, Post, Patch, Delete, Param, Body, ParseIntPipe, Req,
 } from '@nestjs/common';
+import { Request } from 'express';
 import { BannerService } from './banners.service';
 import { CreateBannerDto } from './create-banner.dto';
 import { UpdateBannerDto } from './update-banner.dto';
@@ -9,9 +10,10 @@ import { UpdateBannerDto } from './update-banner.dto';
 export class BannerController {
   constructor(private readonly service: BannerService) {}
 
+  /** This brand's banners (?brand=all for every brand). */
   @Get()
-  findAll() {
-    return this.service.findAll();
+  findAll(@Req() req: Request) {
+    return this.service.findAll(req);
   }
 
   @Get(':id')
@@ -20,8 +22,8 @@ export class BannerController {
   }
 
   @Post()
-  create(@Body() dto: CreateBannerDto) {
-    return this.service.create(dto);
+  create(@Body() dto: CreateBannerDto, @Req() req: Request) {
+    return this.service.create(dto, req);
   }
 
   @Patch(':id')

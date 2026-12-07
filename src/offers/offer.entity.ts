@@ -29,4 +29,8 @@ export class Offer {
   @Column({ type: 'int', name: 'sort_order', default: 0 }) sortOrder: number;
 
   @Column({ type: 'boolean', name: 'is_active', default: true }) isActive: boolean;
+
+  /* multi-brand: 1 = Bites Theory, 2 = Pearl Platter */
+  @Column({ name: 'brand_id', type: 'smallint', default: 1 })
+  brandId: number;
 }

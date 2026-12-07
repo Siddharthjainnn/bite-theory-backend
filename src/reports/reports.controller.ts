@@ -23,6 +23,7 @@ export class ReportsController {
       paymentMethod: q.paymentMethod || undefined,
       status: q.status || undefined,
       riderId: q.riderId ? Number(q.riderId) : undefined,
+      brandId: q.brandId && Number(q.brandId) > 0 ? Number(q.brandId) : undefined,
       couponCode: q.couponCode || undefined,
     };
   }

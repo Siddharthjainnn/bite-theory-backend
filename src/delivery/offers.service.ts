@@ -54,6 +54,8 @@ export interface RiderOfferView {
   addon: boolean;
   /** extra km the add-on puts on that trip */
   extraKm: number | null;
+  /** multi-brand: "Pearl Platter" / "Bites Theory" */
+  brand?: string | null;
   /** where to collect it */
   pickup: Pick<PickupPoint, 'name' | 'address' | 'lat' | 'lng' | 'mapsUrl'> | null;
   /** a partner kitchen's parcel (not cooked by us) */
@@ -318,10 +320,12 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
               o.total, o.wallet_used, o.tip, o.status, o.ready_at, o.accepted_at, o.placed_at,
               o.prep_estimate_min, o.merchant_id, o.pickup_name, o.pickup_address, o.pickup_phone,
               o.pickup_lat, o.pickup_lng,
+              b.name AS brand_name, o.brand_id,
               p.method AS pay_method, p.status AS pay_status,
               (SELECT COALESCE(SUM(quantity), 0) FROM order_items oi WHERE oi.order_id = o.id)::int AS items
          FROM rider_offers ro
          JOIN orders o ON o.id = ro.order_id
+         LEFT JOIN brands b ON b.id = o.brand_id
          LEFT JOIN LATERAL (SELECT method, status FROM payments WHERE order_id = o.id ORDER BY id DESC LIMIT 1) p ON true
         WHERE ro.rider_id = $1 AND ro.status = 'offered'
         ORDER BY ro.offered_at`,
@@ -364,7 +368,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       const bonusText = bonuses.length ? ` · incl. ${bonuses.map((b) => `₹${b.amount} ${b.label}`).join(' + ')}` : '';
       const alarmTitle = addon
         ? `On your route: ${o.order_number} · +₹${pay}`
-        : `New order ${o.order_number} · earn ₹${pay}`;
+        : `New ${Number(o.brand_id) > 1 && o.brand_name ? `${o.brand_name} ` : ''}order ${o.order_number} · earn ₹${pay}`;
       const alarmText = addon
         ? `${extraKm ? `+${extraKm} km on your trip` : 'On the way of your trip'} · ${money} · same pickup${bonusText}`
         : `Pick up at ${pickup?.name || 'the kitchen'}${pickupKm != null ? ` (${pickupKm} km from you)` : ''}${km != null ? ` · ${km} km to customer` : ''} · ${money}`
@@ -385,6 +389,8 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         pickup,
         partner: !!partner,
         pickupKm,
+        /* multi-brand: which of our brands' bag (partner parcels have none) */
+        brand: o.merchant_id != null ? null : o.brand_name ?? null,
         alarmTitle,
         alarmText,
         items: Number(o.items) || 0,

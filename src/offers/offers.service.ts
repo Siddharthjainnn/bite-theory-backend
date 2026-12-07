@@ -4,6 +4,7 @@ import { Repository, DataSource } from 'typeorm';
 import { Offer } from './offer.entity';
 import { evaluateOffer, secondsLeft, OfferRow } from './offer.util';
 import { AuditService } from '../audit_logs/audit.service';
+import { BrandsService } from '../brands/brands.service';
 
 @Injectable()
 export class OffersService {
@@ -11,6 +12,7 @@ export class OffersService {
     @InjectRepository(Offer) private readonly repo: Repository<Offer>,
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
+    private readonly brands: BrandsService,
   ) {}
 
   /* ─────────── public ─────────── */
@@ -24,7 +26,8 @@ export class OffersService {
    * clock that's 10 minutes fast would otherwise show an expired offer as
    * live, and the customer would tap it and get rejected at checkout.
    */
-  async live(userId?: number) {
+  async live(userId?: number, req?: any) {
+    const brandId = (await this.brands.forRequest(req)).id;
     const rows = await this.dataSource.query(
       `SELECT o.id, o.title, o.subtitle, o.offer_type AS "offerType",
               o.reward_value AS "rewardValue", o.max_discount AS "maxDiscount",
@@ -37,10 +40,10 @@ export class OffersService {
               p.price AS "freeProductPrice"
          FROM offers o
          LEFT JOIN products p ON p.id = o.free_product_id
-        WHERE o.is_active = true
+        WHERE o.is_active = true AND o.brand_id = $1
           AND o.starts_at <= now() AND o.ends_at > now()
           AND (o.usage_limit IS NULL OR o.used_count < o.usage_limit)
-        ORDER BY o.sort_order ASC, o.ends_at ASC`);
+        ORDER BY o.sort_order ASC, o.ends_at ASC`, [brandId]);
 
     if (!rows.length) return [];
 
@@ -82,7 +85,8 @@ export class OffersService {
 
   /* ─────────── admin ─────────── */
 
-  async adminList() {
+  async adminList(req?: any) {
+    const brandId = await this.brands.scope(req);
     return this.dataSource.query(
       `SELECT o.*, p.name AS "freeProductName",
               (o.is_active AND o.starts_at <= now() AND o.ends_at > now()) AS live,
@@ -93,12 +97,14 @@ export class OffersService {
          LEFT JOIN (
            SELECT offer_id, COUNT(*) AS redemptions, SUM(benefit) AS benefit
              FROM offer_redemptions GROUP BY offer_id) r ON r.offer_id = o.id
-        ORDER BY o.sort_order ASC, o.ends_at DESC`);
+        WHERE ($1::smallint IS NULL OR o.brand_id = $1)
+        ORDER BY o.sort_order ASC, o.ends_at DESC`, [brandId]);
   }
 
   async create(dto: any, req?: any) {
     this.validate(dto);
-    const saved = await this.repo.save(this.repo.create(dto as any));
+    const brandId = dto.brandId ?? (await this.brands.forRequest(req)).id;
+    const saved = await this.repo.save(this.repo.create({ ...dto, brandId } as any));
     await this.audit.log('offer.create', 'offers', (saved as any).id,
       { title: dto.title, type: dto.offerType }, req);
     return saved;

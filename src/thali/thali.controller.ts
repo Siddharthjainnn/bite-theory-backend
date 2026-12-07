@@ -1,6 +1,9 @@
+import { Request } from 'express';
+import { BrandsService } from '../brands/brands.service';
 import {
   Controller, Get, Post, Patch, Delete, Param, Body, ParseIntPipe,
 } from '@nestjs/common';
+import { Req } from '@nestjs/common';
 import { ThaliService } from './thali.service';
 import {
   CreateThaliTemplateDto, CreateThaliSectionDto, CreateThaliOptionDto,
@@ -17,11 +20,11 @@ import {
  */
 @Controller('thali-templates')
 export class ThaliController {
-  constructor(private readonly service: ThaliService) {}
+  constructor(private readonly service: ThaliService, private readonly brands: BrandsService) {}
 
   @Get()
-  findAllPublic() {
-    return this.service.findAllPublic();
+  async findAllPublic(@Req() req: Request) {
+    return this.service.findAllPublic((await this.brands.forRequest(req)).id);
   }
 
   @Get('admin')

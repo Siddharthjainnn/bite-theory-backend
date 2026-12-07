@@ -6,6 +6,7 @@ import { OutboxService } from './outbox.service';
 import {
   NotifyConfig,
   TEMPLATES,
+  brandTemplate,
   alertLine,
   clock,
   firstName,
@@ -52,8 +53,10 @@ export class NotifyService {
       '';
     return env.trim().replace(/\/+$/, '') || 'https://bitetheory.in';
   }
-  static trackUrl(orderId: number) {
-    return `${NotifyService.siteUrl()}/orders/${orderId}`;
+  /** The order page on the brand's own site (Pearl Platter orders link to pearlplatter.com). */
+  static trackUrl(orderId: number, brandDomains?: string[] | null) {
+    const d = Array.isArray(brandDomains) && brandDomains.length ? `https://${brandDomains[0]}` : NotifyService.siteUrl();
+    return `${d}/orders/${orderId}`;
   }
   static adminUrl() {
     return `${NotifyService.siteUrl()}/admin#live_orders`;
@@ -66,8 +69,10 @@ export class NotifyService {
               o.fulfillment, o.delivery_otp, po.name AS pickup_outlet,
               u.first_name, u.mobile, COALESCE(u.whatsapp_opt_out, false) AS opt_out,
               dp.name AS rider_name,
-              (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id)::int AS items
+              (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id)::int AS items,
+              COALESCE(b.template_prefix, 'bt') AS tpl_prefix, b.domains AS brand_domains
          FROM orders o
+         LEFT JOIN brands b ON b.id = o.brand_id
          LEFT JOIN users u ON u.id = o.user_id
          LEFT JOIN delivery_partners dp ON dp.id = o.delivery_partner_id
          LEFT JOIN outlets po ON po.id = o.pickup_outlet_id
@@ -89,7 +94,7 @@ export class NotifyService {
     return this.outbox.enqueue({
       audience: 'customer',
       to,
-      template: TEMPLATES[template].name,
+      template: brandTemplate(TEMPLATES[template].name, o?.tpl_prefix),
       params,
       orderId: Number(o.id),
       kind,
@@ -145,7 +150,7 @@ export class NotifyService {
             o.order_number,
             money(Number(o.total)),
             eta,
-            NotifyService.trackUrl(o.id),
+            NotifyService.trackUrl(o.id, o.brand_domains),
           ],
           `order_placed:${o.id}`,
         );
@@ -195,7 +200,7 @@ export class NotifyService {
           firstName(o.first_name),
           o.order_number,
           line,
-          NotifyService.trackUrl(o.id),
+          NotifyService.trackUrl(o.id, o.brand_domains),
         ],
         `status:${o.id}:${status}`,
       );
@@ -248,7 +253,7 @@ export class NotifyService {
           firstName(o.first_name),
           o.order_number,
           `it reached you ${lateByMin} min later than we promised, so we have added ₹${money(amount)} to your Bite Theory wallet. Sorry`,
-          NotifyService.trackUrl(o.id),
+          NotifyService.trackUrl(o.id, o.brand_domains),
         ],
         `makegood:${o.id}`,
       );

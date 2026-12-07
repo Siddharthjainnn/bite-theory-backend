@@ -1,7 +1,8 @@
 import {
   Controller, Get, Post, Patch, Delete,
-  Param, Body, ParseIntPipe,
+  Param, Body, ParseIntPipe, Req,
 } from '@nestjs/common';
+import { Request } from 'express';
 import { CategoriesService } from './categories.service';
 import { CreateCategoryDto } from './create-category.dto';
 import { UpdateCategoryDto } from './update-category.dto';
@@ -10,9 +11,10 @@ import { UpdateCategoryDto } from './update-category.dto';
 export class CategoriesController {
   constructor(private readonly service: CategoriesService) {}
 
+  /** This brand's categories (?brand=all: every brand, for admin). */
   @Get()
-  findAll() {
-    return this.service.findAll();
+  findAll(@Req() req: Request) {
+    return this.service.findAll(req);
   }
 
   @Get(':id')
@@ -21,8 +23,8 @@ export class CategoriesController {
   }
 
   @Post()
-  create(@Body() dto: CreateCategoryDto) {
-    return this.service.create(dto);
+  create(@Body() dto: CreateCategoryDto, @Req() req: Request) {
+    return this.service.create(dto, req);
   }
 
   @Patch(':id')

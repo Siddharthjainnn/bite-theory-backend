@@ -118,7 +118,7 @@ export class RazorpayService {
    *
    * orderId is stamped into `notes` so the webhook can find its way home.
    */
-  async createQrCode(amountRupees: number, orderId: number, ttlMinutes = 30) {
+  async createQrCode(amountRupees: number, orderId: number, ttlMinutes = 30, brandName?: string) {
     const amountPaise = Math.round(amountRupees * 100);
     if (amountPaise < 100) {
       throw new BadRequestException('QR amount must be at least ₹1.');
@@ -130,7 +130,7 @@ export class RazorpayService {
     try {
       const qr = await this.instance.qrCode.create({
         type: 'upi_qr',
-        name: (process.env.STORE_NAME || 'Bites Theory').slice(0, 50),
+        name: (brandName || process.env.STORE_NAME || 'Bites Theory').slice(0, 50),
         usage: 'single_use',
         fixed_amount: true,
         payment_amount: amountPaise,

@@ -56,8 +56,9 @@ export class OrdersService {
     @Optional() private readonly riderPay?: RiderPayService,
   ) {}
 
-  async findAll(filters: { userId?: number; deliveryPartnerId?: number; active?: boolean } = {}) {
+  async findAll(filters: { userId?: number; deliveryPartnerId?: number; active?: boolean; brandId?: number } = {}) {
     const qb = this.repo.createQueryBuilder('o').orderBy('o.placed_at', 'DESC');
+    if (filters.brandId) qb.andWhere('o.brand_id = :bid', { bid: filters.brandId });
     if (filters.userId) qb.andWhere('o.user_id = :uid', { uid: filters.userId });
     if (filters.deliveryPartnerId) qb.andWhere('o.delivery_partner_id = :pid', { pid: filters.deliveryPartnerId });
     if (filters.active) qb.andWhere(`o.status NOT IN ('delivered','cancelled')`);
@@ -984,6 +985,37 @@ export class OrdersService {
    * Shared pricing used by both the payment-order step and final checkout,
    * so the amount charged always matches the order total. Read-only (no writes).
    */
+  /**
+   * Multi-brand: one order is one brand's (Bites Theory or Pearl Platter).
+   * The brand comes from the dishes themselves, never from the client. A
+   * brand that is "coming soon" only takes orders from staff (test orders).
+   */
+  private async cartBrand(
+    q: { query: (s: string, p?: unknown[]) => Promise<any> },
+    products: any[], thaliItems: { templateId: number }[] | undefined, userId: number,
+  ): Promise<{ id: number; name: string; shortCode: string }> {
+    const ids = new Set<number>(products.map((p) => Number(p.brand_id ?? 1)));
+    const tIds = (thaliItems || []).map((t) => Number(t.templateId));
+    if (tIds.length) {
+      const t = await q.query(`SELECT DISTINCT brand_id FROM thali_templates WHERE id = ANY($1)`, [tIds]);
+      for (const r of t) ids.add(Number(r.brand_id ?? 1));
+    }
+    if (ids.size > 1) {
+      throw new BadRequestException('Your cart has dishes from two of our brands. Please order them separately.');
+    }
+    const id = ids.size ? [...ids][0] : 1;
+    const [b] = await q.query(`SELECT id, name, short_code, status FROM brands WHERE id = $1`, [id])
+      .catch(() => [{ id: 1, name: 'Bites Theory', short_code: 'BT', status: 'live' }]);
+    if (!b) throw new BadRequestException('This menu is not available.');
+    if (b.status !== 'live') {
+      const [staff] = await q.query(
+        `SELECT 1 FROM admin_users a JOIN users u ON lower(u.email) = lower(a.email)
+          WHERE u.id = $1 AND COALESCE(a.is_active, true) LIMIT 1`, [userId]).catch(() => []);
+      if (!staff) throw new BadRequestException(`${b.name} is opening soon. Orders open on launch day.`);
+    }
+    return { id: Number(b.id), name: b.name, shortCode: b.short_code || 'BT' };
+  }
+
   private async priceCart(input: {
     userId: number; items: { productId: number; quantity: number }[];
     thaliItems?: { templateId: number; selections: { optionId: number; qty: number }[] }[];
@@ -995,9 +1027,10 @@ export class OrdersService {
     if (pickup) await this.pickupOutlet(this.dataSource, input.pickupOutletId);
     const ids = (input.items || []).map((i) => i.productId);
     const products = await this.dataSource.query(
-      `SELECT id, name, price, offer_price FROM products
+      `SELECT id, name, price, offer_price, brand_id FROM products
         WHERE id = ANY($1) AND status = 'active'`, [ids]);
     const byId = new Map<number, any>(products.map((p: any) => [Number(p.id), p]));
+    const brand = await this.cartBrand(this.dataSource, products, input.thaliItems, input.userId);
 
     let subtotal = 0;
     for (const i of input.items || []) {
@@ -1046,12 +1079,13 @@ export class OrdersService {
             WHERE coupon_id = $1 AND user_id = $2`, [rows[0].id, input.userId]);
         usedByUser = Number(r[0]?.n || 0);
       }
-      const result = computeCouponDiscount(rows[0], subtotal, usedByUser);
+      const coupon = rows[0] && (rows[0].brand_id == null || Number(rows[0].brand_id) === brand.id) ? rows[0] : undefined;
+      const result = computeCouponDiscount(coupon, subtotal, usedByUser);
       if (!result.valid) throw new BadRequestException(result.message);
       discount = result.discount;
     }
 
-    const flashDeal = await this.flash.current();
+    const flashDeal = await this.flash.current(brand.id);
     if (flashDeal) discount += Math.round(subtotal * Number(flashDeal.discountPct)) / 100;
 
     const cfg = await this.settings.get();
@@ -1317,9 +1351,10 @@ export class OrdersService {
       /* 1) price items from DB — never trust client prices */
       const ids = (dto.items || []).map((i) => i.productId);
       const products = await mgr.query(
-        `SELECT id, name, price, offer_price FROM products
+        `SELECT id, name, price, offer_price, brand_id FROM products
           WHERE id = ANY($1) AND status = 'active'`, [ids]);
       const byId = new Map<number, any>(products.map((p: any) => [Number(p.id), p]));
+      const brand = await this.cartBrand(mgr, products, dto.thaliItems, dto.userId);
 
       let subtotal = 0;
       const lines = (dto.items || []).map((i) => {
@@ -1391,7 +1426,8 @@ export class OrdersService {
               ORDER BY id LIMIT 1`, [rows[0].id, dto.userId]);
           if (a[0]) { assigned = true; assignmentId = Number(a[0].id); }
         }
-        const result = computeCouponDiscount(rows[0], subtotal, usedByUser, assigned);
+        const coupon = rows[0] && (rows[0].brand_id == null || Number(rows[0].brand_id) === brand.id) ? rows[0] : undefined;
+        const result = computeCouponDiscount(coupon, subtotal, usedByUser, assigned);
         if (!result.valid) throw new BadRequestException(result.message);
         discount = result.discount;
         couponId = Number(rows[0].id);
@@ -1399,7 +1435,7 @@ export class OrdersService {
 
       /* 2b) flash deal — server re-checks the window AT ORDER TIME, so an
          expired deal can never apply even if the client still shows it */
-      const deal = await this.flash.current();
+      const deal = await this.flash.current(brand.id);
       if (deal) discount += Math.round(subtotal * Number(deal.discountPct)) / 100;
 
       /* 3) delivery charge + rider tip */
@@ -1480,7 +1516,7 @@ export class OrdersService {
       }
 
       /* 6) create order */
-      const orderNumber = 'BT' + Date.now().toString(36).toUpperCase() +
+      const orderNumber = brand.shortCode + Date.now().toString(36).toUpperCase() +
         Math.random().toString(36).slice(2, 5).toUpperCase();
       const total = payable;
 
@@ -1501,8 +1537,8 @@ export class OrdersService {
         `INSERT INTO orders (order_number, user_id, address_id, coupon_id, subtotal, discount,
              delivery_charge, tax, tax_rate, cgst, sgst, invoice_no, wallet_used, total, status, delivery_slot,
              delivery_lat, delivery_lng, delivery_address, eta_minutes, distance_km,
-             tip, delivery_instructions, cooking_note, delivery_otp, fulfillment, pickup_outlet_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$20,$21,$22,$23,$24,$8,$9,'order_received',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$25,$26)
+             tip, delivery_instructions, cooking_note, delivery_otp, fulfillment, pickup_outlet_id, brand_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$20,$21,$22,$23,$24,$8,$9,'order_received',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$25,$26,$27)
          RETURNING *, order_number AS "orderNumber", user_id AS "userId", placed_at AS "placedAt"`,
         [orderNumber, dto.userId, pickup ? null : (dto.addressId ?? null), couponId, subtotal, discount,
          deliveryCharge, walletUsed, total, dto.deliverySlot ?? null,
@@ -1510,7 +1546,7 @@ export class OrdersService {
          tip, pickup ? null : (dto.deliveryInstructions?.trim() || null), dto.cookingNote?.trim() || null,
          deliveryOtp,
          gst.tax, gst.taxRate, gst.cgst, gst.sgst, invoiceNo,
-         pickup ? 'pickup' : 'delivery', outlet?.id ?? null]);
+         pickup ? 'pickup' : 'delivery', outlet?.id ?? null, brand.id]);
       const orderId = Number(order.id);
 
       /* 7) items */
@@ -1688,8 +1724,8 @@ export class OrdersService {
       const u = await mgr.query(`SELECT email FROM users WHERE id = $1`, [dto.userId]);
       this.mail.send(
         u[0]?.email,
-        `Order ${orderNumber} confirmed — Bites Theory`,
-        this.mail.orderPlacedHtml({ orderNumber, total, items: lines, deliveryAddress }),
+        `Order ${orderNumber} confirmed — ${brand.name}`,
+        this.mail.orderPlacedHtml({ orderNumber, total, items: lines, deliveryAddress, brandName: brand.name }),
       );
 
       promiseFor = {
@@ -2329,11 +2365,13 @@ export class OrdersService {
       /* email on the big moments (optional, no-op if SMTP unset) */
       if (dto.status === 'delivered' || dto.status === 'cancelled') {
         const u = await this.dataSource.query(
-          `SELECT email FROM users WHERE id = $1`, [saved.userId]);
+          `SELECT u.email, COALESCE(b.name, 'Bites Theory') AS brand
+             FROM users u, orders o LEFT JOIN brands b ON b.id = o.brand_id
+            WHERE u.id = $1 AND o.id = $2`, [saved.userId, id]);
         this.mail.send(
           u[0]?.email,
-          `${m.title} — Bites Theory`,
-          this.mail.statusHtml(saved.orderNumber || `#${id}`, m.title, m.body),
+          `${m.title} — ${u[0]?.brand || 'Bites Theory'}`,
+          this.mail.statusHtml(saved.orderNumber || `#${id}`, m.title, m.body, u[0]?.brand),
         );
       }
     }
@@ -2426,7 +2464,9 @@ export class OrdersService {
     }
 
     const amount = this.cashToCollect(order);
-    const qr = await this.razorpay.createQrCode(amount, orderId);
+    const [br] = await this.dataSource.query(
+      `SELECT b.name FROM orders o JOIN brands b ON b.id = o.brand_id WHERE o.id = $1`, [orderId]).catch(() => []);
+    const qr = await this.razorpay.createQrCode(amount, orderId, 30, br?.name);
 
     try {
       await this.dataSource.query(

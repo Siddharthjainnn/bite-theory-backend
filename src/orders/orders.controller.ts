@@ -173,6 +173,7 @@ export class OrdersController {
     @Query('userId') userId?: string,
     @Query('deliveryPartnerId') deliveryPartnerId?: string,
     @Query('active') active?: string,
+    @Query('brandId') brandId?: string,
   ) {
     if (!this.isAdmin(req)) {
       // Non-admin reads must be scoped — never a full dump of every order.
@@ -191,6 +192,7 @@ export class OrdersController {
       userId: userId ? Number(userId) : undefined,
       deliveryPartnerId: deliveryPartnerId ? Number(deliveryPartnerId) : undefined,
       active: active === 'true' || active === '1',
+      brandId: brandId && Number(brandId) > 0 ? Number(brandId) : undefined,
     });
   }
 

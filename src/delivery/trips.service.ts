@@ -528,12 +528,13 @@ export class TripsService {
               o.delivery_address, o.delivery_lat, o.delivery_lng, o.delivery_instructions,
               o.total, o.wallet_used, a.landmark,
               o.rider_at_store_at, o.rider_at_customer_at, o.delivery_issue_note,
-              u.first_name, u.last_name, u.mobile,
+              u.first_name, u.last_name, u.mobile, br.name AS brand_name,
               o.merchant_id, o.drop_name, o.drop_phone, o.parcel_note, o.pickup_name,
               o.pickup_address, o.pickup_phone, o.pickup_lat, o.pickup_lng,
               p.method AS pay_method, p.status AS pay_status
          FROM trip_stops s
          JOIN orders o ON o.id = s.order_id
+         LEFT JOIN brands br ON br.id = o.brand_id
          LEFT JOIN users u ON u.id = o.user_id
          LEFT JOIN addresses a ON a.id = o.address_id
          LEFT JOIN LATERAL (SELECT method, status FROM payments WHERE order_id = o.id ORDER BY id DESC LIMIT 1) p ON true
@@ -566,6 +567,8 @@ export class TripsService {
         /* partner kitchen's parcel: whose it is, and what the kitchen said about it */
         merchantName: s.merchant_id != null ? s.pickup_name ?? 'Partner kitchen' : null,
         parcelNote: s.merchant_id != null ? s.parcel_note ?? null : null,
+        /* multi-brand: which of our brands' bag this is (partner parcels have none) */
+        brand: s.merchant_id != null ? null : s.brand_name ?? null,
         address: s.delivery_address,
         landmark: s.landmark ?? null,
         instructions: s.delivery_instructions ?? null,

@@ -4,6 +4,10 @@ import {
 } from 'class-validator';
 
 export class CreateOfferDto {
+  /** multi-brand: which brand (coupons: leave empty for both) */
+  @IsOptional() @IsInt()
+  brandId?: number | null;
+
   @IsString() @IsNotEmpty() @Length(2, 120)
   title!: string;
 

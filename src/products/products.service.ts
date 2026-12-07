@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { Product } from './product.entity';
 import { AuditService } from '../audit_logs/audit.service';
+import { BrandsService } from '../brands/brands.service';
 import { CreateProductDto } from './create-product.dto';
 import { UpdateProductDto } from './update-product.dto';
 
@@ -26,7 +27,18 @@ export class ProductsService {
     @InjectRepository(Product)
     private readonly repo: Repository<Product>,
     private readonly audit: AuditService,
+    private readonly brands: BrandsService,
   ) {}
+
+  /** A product's category must be on the same brand's menu. */
+  private async checkCategory(categoryId: number | undefined, brandId: number) {
+    if (categoryId == null) return;
+    const [c] = await this.repo.query(`SELECT brand_id FROM categories WHERE id = $1`, [categoryId]);
+    if (!c) throw new BadRequestException('That category does not exist.');
+    if (Number(c.brand_id) !== Number(brandId)) {
+      throw new BadRequestException('That category belongs to the other brand. Pick a category from this brand\'s menu.');
+    }
+  }
 
   /**
    * Bug #19: an offer must be a deliberate, valid discount. Normalize the
@@ -47,9 +59,12 @@ export class ProductsService {
 
   // GET /products — storefront listing. Returns active + out-of-stock items
   // (out-of-stock show greyed as "Sold out"); inactive items are hidden entirely.
-  async findAll() {
+  async findAll(req?: any) {
+    const brandId = await this.brands.scope(req);
     const products = await this.repo.find({
-      where: { status: In(['active', 'out_of_stock']) },
+      where: brandId == null
+        ? { status: In(['active', 'out_of_stock']) }
+        : { status: In(['active', 'out_of_stock']), brandId },
       order: { sortOrder: 'ASC', id: 'ASC' },
     });
     const inv = await this.repo.query(
@@ -76,10 +91,16 @@ export class ProductsService {
   }
 
   // POST /products
-  create(dto: CreateProductDto) {
+  async create(dto: CreateProductDto, req?: any) {
     this.normalizeOffer(dto as any);
+    /* a dish belongs to its category's brand */
+    const [cat] = await this.repo.query(`SELECT brand_id FROM categories WHERE id = $1`, [dto.categoryId]);
+    const brandId = dto.brandId ?? (cat ? Number(cat.brand_id) : (await this.brands.forRequest(req)).id);
+    await this.brands.get(brandId);
+    await this.checkCategory(dto.categoryId, brandId);
     const product = this.repo.create({
       ...dto,
+      brandId,
       slug: slugify(dto.name),
     });
     return this.repo.save(product);
@@ -89,6 +110,16 @@ export class ProductsService {
   async update(id: number, dto: UpdateProductDto, req?: any) {
     const product = await this.findOne(id);
     this.normalizeOffer(dto as any, Number(product.price));
+    /* the dish follows its category: moving it to the other brand's category moves it to that brand */
+    if ((dto as any).categoryId != null && (dto as any).brandId == null) {
+      const [cat] = await this.repo.query(`SELECT brand_id FROM categories WHERE id = $1`, [(dto as any).categoryId]);
+      if (cat) (dto as any).brandId = Number(cat.brand_id);
+    }
+    if ((dto as any).brandId != null && Number((dto as any).brandId) !== Number(product.brandId)) {
+      await this.brands.get(Number((dto as any).brandId));
+    }
+    await this.checkCategory((dto as any).categoryId ?? (((dto as any).brandId != null) ? product.categoryId : undefined),
+      Number((dto as any).brandId ?? product.brandId));
 
     /* Audit BEFORE mutating: a price drop from ₹250 to ₹1 is the single most
        damaging edit in this system and it used to leave no trace at all. */

@@ -51,4 +51,7 @@ export class Coupon {
   @Column({ type: 'timestamptz', name: 'created_at', nullable: true })
   createdAt: Date;
 
+  /* multi-brand: NULL = every brand */
+  @Column({ name: 'brand_id', type: 'smallint', nullable: true })
+  brandId: number | null;
 }

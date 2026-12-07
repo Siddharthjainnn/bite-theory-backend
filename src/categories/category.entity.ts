@@ -32,4 +32,7 @@ export class Category {
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt!: Date;
+  /* multi-brand: 1 = Bites Theory, 2 = Pearl Platter (migrations/2026-12-14-brands.sql) */
+  @Column({ name: 'brand_id', type: 'smallint', default: 1 })
+  brandId!: number;
 }

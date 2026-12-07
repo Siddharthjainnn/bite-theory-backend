@@ -26,4 +26,7 @@ export class Banner {
   @Column({ type: 'timestamptz', name: 'created_at', nullable: true })
   createdAt: Date;
 
+  /* multi-brand: 1 = Bites Theory, 2 = Pearl Platter */
+  @Column({ name: 'brand_id', type: 'smallint', default: 1 })
+  brandId: number;
 }

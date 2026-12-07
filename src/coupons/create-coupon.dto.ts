@@ -1,3 +1,4 @@
+import { IsInt as IsIntB } from 'class-validator';
 import {
   IsOptional,
   IsString,
@@ -29,6 +30,10 @@ import {
  *  - usedCount is NOT accepted from the client (server-owned) — removed.
  */
 export class CreateCouponDto {
+  /** multi-brand: which brand (coupons: leave empty for both) */
+  @IsOptional() @IsIntB()
+  brandId?: number | null;
+
   @IsString()
   @IsNotEmpty({ message: 'Coupon code is required' })
   @Length(3, 20, { message: 'Code must be 3–20 characters' })

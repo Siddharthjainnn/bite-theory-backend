@@ -21,7 +21,7 @@ export class OffersController {
   @Get()
   live(@Req() req: Request) {
     const uid = verifyUserToken((req.headers['x-user-token'] as string) || '');
-    return this.service.live(uid ?? undefined);
+    return this.service.live(uid ?? undefined, req);
   }
 
   /** Check an offer against a cart before applying it. */
@@ -41,7 +41,7 @@ export class OffersController {
 
   @UseGuards(AdminAuthGuard)
   @Get('admin/all')
-  adminList() { return this.service.adminList(); }
+  adminList(@Req() req: Request) { return this.service.adminList(req); }
 
   @UseGuards(AdminAuthGuard)
   @Post()

@@ -88,4 +88,7 @@ export class Product {
   // Spin the Thali: admin-curated wheel pool (false = not in the wheel)
   @Column({ type: 'boolean', name: 'is_spin_wheel', default: false, nullable: true })
   isSpinWheel: boolean;
+  /* multi-brand: 1 = Bites Theory, 2 = Pearl Platter (migrations/2026-12-14-brands.sql) */
+  @Column({ name: 'brand_id', type: 'smallint', default: 1 })
+  brandId: number;
 }

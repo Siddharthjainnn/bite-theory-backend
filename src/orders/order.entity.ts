@@ -87,4 +87,6 @@ export class Order {
   @Column({ name: 'merchant_id', type: 'bigint', nullable: true }) merchantId!: number | null;
   @Column({ name: 'pickup_lat', type: 'numeric', precision: 10, scale: 7, nullable: true }) pickupLat!: number | null;
   @Column({ name: 'pickup_lng', type: 'numeric', precision: 10, scale: 7, nullable: true }) pickupLng!: number | null;
+  /* multi-brand: 1 = Bites Theory, 2 = Pearl Platter */
+  @Column({ name: 'brand_id', type: 'smallint', default: 1 }) brandId!: number;
 }

@@ -24,9 +24,9 @@ export class ThaliService {
   ) {}
 
   /* ── public: active templates, nested + ordered, available options only ── */
-  async findAllPublic() {
+  async findAllPublic(brandId = 1) {
     const list = await this.templates.find({
-      where: { status: 'active' },
+      where: { status: 'active', brandId },
       relations: { sections: { options: true } },
       order: { id: 'ASC' },
     });

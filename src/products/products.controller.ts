@@ -11,9 +11,10 @@ import { UpdateProductDto } from './update-product.dto';
 export class ProductsController {
   constructor(private readonly service: ProductsService) {}
 
+  /** The menu of the brand this request is for (?brand=all: every brand, for admin). */
   @Get()
-  findAll() {
-    return this.service.findAll();
+  findAll(@Req() req: Request) {
+    return this.service.findAll(req);
   }
 
   @Get(':id')
@@ -22,8 +23,8 @@ export class ProductsController {
   }
 
   @Post()
-  create(@Body() dto: CreateProductDto) {
-    return this.service.create(dto);
+  create(@Body() dto: CreateProductDto, @Req() req: Request) {
+    return this.service.create(dto, req);
   }
 
   @Patch(':id')
