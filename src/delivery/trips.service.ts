@@ -8,7 +8,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { riderBalances } from '../riderpay/balance';
 import { exposure, owedToRider } from '../riderpay/settle.algo';
-import { pickupPoint } from '../common/pickup.util';
+import { KITCHEN_KEY, OrderPickup, merchantPickupOf, pickupPoint } from '../common/pickup.util';
 import { OrdersService } from '../orders/orders.service';
 import { DeliveryPartnerService } from '../delivery_partners/delivery_partners.service';
 import { EtaService } from './eta.service';
@@ -41,7 +41,12 @@ export interface RiderStatus extends RiderView {
   plannedOrders: number;
   label: string; // "At kitchen", "On trip · 2 stops · back ~12 min"
   tripId: number | null;
+  /** last GPS fix while working (null when idle at the kitchen) */
+  pos: Pt | null;
 }
+
+/** A pool order plus where it is collected (multi-merchant). */
+export type PlannedOrder = PoolOrder & { row: any; pickupKey: string; pickup: OrderPickup | null };
 
 /**
  * TripsService — riders, their state, and trips (PRD: "Multi-order delivery").
@@ -178,6 +183,8 @@ export class TripsService {
         deliveriesToday: done.get(id) || 0,
         stopsLeft: onRoad.length,
         plannedOrders: planned.length,
+        pos: r.current_lat != null && r.current_lng != null
+          ? { lat: Number(r.current_lat), lng: Number(r.current_lng) } : null,
       });
     }
     return out;
@@ -197,7 +204,7 @@ export class TripsService {
   async poolOrders(
     orderIds: number[],
     now = Date.now(),
-  ): Promise<(PoolOrder & { row: any })[]> {
+  ): Promise<PlannedOrder[]> {
     const { settings } = await this.eta.config();
     const defaultPrep = Number(settings.avgPrepMinutes) || 20;
     const rows = await this.ds.query(
@@ -217,7 +224,34 @@ export class TripsService {
           ? Math.max(0, Number(o.total) - Number(o.wallet_used || 0))
           : 0,
       row: o,
+      pickup: merchantPickupOf(o),
+      pickupKey: merchantPickupOf(o)?.key ?? KITCHEN_KEY,
     }));
+  }
+
+  /**
+   * Where a group of orders starts: a partner kitchen's own pin, else ours.
+   * Callers group by pickupKey first, so every order in `pool` shares it.
+   */
+  static originOf(pool: PlannedOrder[], store: Pt | null): Pt | null {
+    const p = pool[0]?.pickup;
+    if (p) return p.lat != null && p.lng != null ? { lat: p.lat, lng: p.lng } : null;
+    return store;
+  }
+
+  /**
+   * A rider's free time, moved to "can be at THIS pickup": riders wait at our
+   * kitchen (or end their trip there), so a partner kitchen adds the ride
+   * from their last fix, else from our kitchen.
+   */
+  static atPickup<T extends RiderStatus>(riders: T[], origin: Pt | null, store: Pt | null, mpk: number, now: number): T[] {
+    if (!origin) return riders;
+    return riders.map((r) => {
+      const from = r.state === 'on_trip' ? store : (r.pos ?? store);
+      if (!from) return r;
+      const ride = driveMin(from, origin, mpk);
+      return { ...r, availableAt: Math.max(r.availableAt, now) + ride * MIN };
+    });
   }
 
   /** Why a set of orders cannot ride together, in words the admin can act on. */
@@ -305,6 +339,10 @@ export class TripsService {
     const pool = await this.poolOrders(ids);
     if (pool.length !== ids.length)
       throw new NotFoundException('One of those orders no longer exists.');
+    if (new Set(pool.map((p) => p.pickupKey)).size > 1) {
+      throw new BadRequestException(
+        'These orders are collected from different kitchens. Give each kitchen its own trip.');
+    }
     const numbers = new Map<number, string>(
       pool.map((p) => [p.orderId, p.row.order_number]),
     );
@@ -333,7 +371,7 @@ export class TripsService {
     }
 
     const { cfg } = await this.eta.config();
-    const store = await this.store();
+    const store = TripsService.originOf(pool, await this.store());
     const mpk = await this.eta.minPerKm();
     const pinned = pool.every(
       (p) => Number.isFinite(p.dest.lat) && Number.isFinite(p.dest.lng),
@@ -491,6 +529,8 @@ export class TripsService {
               o.total, o.wallet_used, a.landmark,
               o.rider_at_store_at, o.rider_at_customer_at, o.delivery_issue_note,
               u.first_name, u.last_name, u.mobile,
+              o.merchant_id, o.drop_name, o.drop_phone, o.parcel_note, o.pickup_name,
+              o.pickup_address, o.pickup_phone, o.pickup_lat, o.pickup_lng,
               p.method AS pay_method, p.status AS pay_status
          FROM trip_stops s
          JOIN orders o ON o.id = s.order_id
@@ -511,6 +551,8 @@ export class TripsService {
       savingMinutes: t.saving_minutes != null ? Number(t.saving_minutes) : null,
       pickedUpAt: t.picked_up_at,
       endedAt: t.ended_at,
+      /* where this trip collects (all stops share it): a partner kitchen or ours */
+      pickupFrom: merchantPickupOf(stops[0]),
       stops: stops.map((s: any) => ({
         seq: s.seq,
         orderId: Number(s.order_id),
@@ -519,8 +561,11 @@ export class TripsService {
         etaAt: s.eta_at,
         deliveredAt: s.delivered_at,
         customerName:
-          `${s.first_name || ''} ${s.last_name || ''}`.trim() || 'Customer',
-        customerMobile: s.mobile ?? null,
+          (s.merchant_id != null ? s.drop_name : `${s.first_name || ''} ${s.last_name || ''}`.trim()) || 'Customer',
+        customerMobile: (s.merchant_id != null ? s.drop_phone : s.mobile) ?? null,
+        /* partner kitchen's parcel: whose it is, and what the kitchen said about it */
+        merchantName: s.merchant_id != null ? s.pickup_name ?? 'Partner kitchen' : null,
+        parcelNote: s.merchant_id != null ? s.parcel_note ?? null : null,
         address: s.delivery_address,
         landmark: s.landmark ?? null,
         instructions: s.delivery_instructions ?? null,
@@ -566,7 +611,7 @@ export class TripsService {
         : null,
       next: next ? { id: next.id, orders: next.stops.length } : null,
       /* where to collect, and how long to wait for a customer who doesn't answer */
-      pickup: current ? await pickupPoint(this.ds) : null,
+      pickup: current ? (current.pickupFrom ?? await pickupPoint(this.ds)) : null,
       customerWaitMin: cfg.customerWaitMin,
     };
   }
@@ -578,6 +623,18 @@ export class TripsService {
       throw new ForbiddenException('This is not your trip.');
     if (trip.status !== 'planned')
       throw new BadRequestException('This trip is already on the road.');
+    /* A partner kitchen's parcel is ready when the rider has it in hand. */
+    if (trip.pickupFrom) {
+      for (const s of trip.stops) {
+        if (['order_confirmed', 'preparing_food'].includes(s.status)) {
+          if (s.status === 'order_confirmed') {
+            await this.orders.updateStatus(s.orderId, { status: 'preparing_food' } as any, false, true);
+          }
+          await this.orders.updateStatus(s.orderId, { status: 'food_ready', note: 'Parcel handed over by the kitchen' } as any, false, true);
+          s.status = 'food_ready';
+        }
+      }
+    }
     const cooking = trip.stops.filter(
       (s) => !['food_ready', 'assigned_to_delivery'].includes(s.status),
     );

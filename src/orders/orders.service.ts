@@ -4,7 +4,9 @@ import { ForbiddenException, Logger, Optional,
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Order } from './order.entity';
-import { pickupPoint } from '../common/pickup.util';
+import { pickupPoint, pickupsFor } from '../common/pickup.util';
+import { eventForStatus } from '../merchants/merchant.algo';
+import { queueMerchantEvent } from '../merchants/merchant-events';
 import { IncentivesService } from '../incentives/incentives.service';
 import { RiderPayService } from '../riderpay/riderpay.service';
 import { OrderStatusHistory } from './order-status-history.entity';
@@ -59,6 +61,9 @@ export class OrdersService {
     if (filters.userId) qb.andWhere('o.user_id = :uid', { uid: filters.userId });
     if (filters.deliveryPartnerId) qb.andWhere('o.delivery_partner_id = :pid', { pid: filters.deliveryPartnerId });
     if (filters.active) qb.andWhere(`o.status NOT IN ('delivered','cancelled')`);
+    /* The kitchen's board shows our own orders. Partner kitchens' deliveries
+       are under Admin → Merchants (riders still see theirs). */
+    if (!filters.deliveryPartnerId && !filters.userId) qb.andWhere('o.merchant_id IS NULL');
     const rows = await qb.getMany();
 
     /* Admin needs the customer's name + mobile + address on the order list so the
@@ -115,8 +120,10 @@ export class OrdersService {
            (never on delivered/cancelled history), so contact details aren't
            retained beyond the delivery. */
         const custs = await this.dataSource.query(
-          `SELECT o.id AS order_id, u.first_name, u.last_name, u.mobile
-             FROM orders o JOIN users u ON u.id = o.user_id
+          `SELECT o.id AS order_id, COALESCE(u.first_name, o.drop_name) AS first_name,
+                  CASE WHEN u.id IS NULL THEN NULL ELSE u.last_name END AS last_name,
+                  COALESCE(u.mobile, o.drop_phone) AS mobile
+             FROM orders o LEFT JOIN users u ON u.id = o.user_id
             WHERE o.id = ANY($1)
               AND o.delivery_partner_id = $2
               AND o.status NOT IN ('delivered','cancelled')`,
@@ -257,6 +264,10 @@ export class OrdersService {
         : `Assigned to ${rider[0].name || 'rider #' + partnerId} by ${by}`,
     }));
 
+    if (saved.merchantId) {
+      void queueMerchantEvent(this.dataSource, orderId, 'delivery.rider_assigned',
+        { dedupe: `${orderId}:delivery.rider_assigned:${partnerId}` });
+    }
     if (saved.userId) {
       await this.dataSource.query(
         `INSERT INTO notifications (user_id, order_id, channel, title, body, is_sent)
@@ -313,7 +324,7 @@ export class OrdersService {
     await this.dataSource.query(
       `UPDATE orders
           SET delivery_partner_id = NULL, trip_id = NULL,
-              rider_accepted_at = NULL, rider_rejected_note = $2,
+              rider_accepted_at = NULL, rider_rejected_note = $2, rider_at_store_at = NULL,
               status = CASE WHEN status = 'assigned_to_delivery' THEN 'food_ready' ELSE status END,
               updated_at = now()
         WHERE id = $1`, [orderId, note]);
@@ -334,6 +345,10 @@ export class OrdersService {
       orderId, status: now?.status || order.status, note,
     }));
     try { await this.notify.riderRejected(orderId, order.orderNumber, who, why); } catch { /* alert is best-effort */ }
+    if (order.merchantId) {
+      void queueMerchantEvent(this.dataSource, orderId, 'delivery.rider_unassigned',
+        { dedupe: `${orderId}:delivery.rider_unassigned:${riderId}:${Date.now()}` });
+    }
     return { ok: true, orderId, rejected: true };
   }
 
@@ -350,7 +365,7 @@ export class OrdersService {
 
   async riderAtStore(orderId: number, riderId: number, lat?: number, lng?: number) {
     const order = await this.riderOwned(orderId, riderId);
-    const p = await pickupPoint(this.dataSource);
+    const p = (await pickupsFor(this.dataSource, [orderId])).get(orderId) || await pickupPoint(this.dataSource);
     const m = OrdersService.metresBetween(lat, lng, p.lat, p.lng);
     /* The whole trip is at the store, not just this bag. */
     const ids: { id: string }[] = await this.dataSource.query(
@@ -363,6 +378,7 @@ export class OrdersService {
         orderId: Number(r.id), status: order.status,
         note: `Rider at ${p.name}${m != null ? ` (${m} m away)` : ''}`,
       }));
+      if (order.merchantId) void queueMerchantEvent(this.dataSource, Number(r.id), 'delivery.at_pickup');
     }
     return { ok: true, orders: ids.map((r) => Number(r.id)), metres: m };
   }
@@ -378,6 +394,7 @@ export class OrdersService {
       await this.historyRepo.save(this.historyRepo.create({
         orderId, status: order.status, note: `Rider arrived at the customer${m != null ? ` (${m} m away)` : ''}`,
       }));
+      if (order.merchantId) void queueMerchantEvent(this.dataSource, orderId, 'delivery.at_drop');
     }
     const { cfg } = await this.settingsDispatch();
     return { ok: true, metres: m, waitMin: cfg.customerWaitMin };
@@ -400,6 +417,9 @@ export class OrdersService {
       [orderId, k, line]);
     await this.historyRepo.save(this.historyRepo.create({ orderId, status: order.status, note: `Rider: ${line}` }));
     try { await this.notify.deliveryIssue(orderId, order.orderNumber, line); } catch { /* best-effort */ }
+    if (order.merchantId) {
+      void queueMerchantEvent(this.dataSource, orderId, 'delivery.issue', { dedupe: `${orderId}:delivery.issue:${Date.now()}`, note: line });
+    }
     return { ok: true, orderId, issue: k };
   }
 
@@ -1835,6 +1855,13 @@ export class OrdersService {
    */
   private async refundOnCancel(orderId: number, refundTo: 'original' | 'wallet' = 'original') {
     const order = await this.findOne(orderId);
+    /* A partner kitchen's delivery: no customer money passed through us. The
+       uncollected cash row just closes (fees are on the merchant statement). */
+    if (order.merchantId) {
+      await this.dataSource.query(
+        `UPDATE payments SET status = 'cancelled' WHERE order_id = $1 AND method = 'cod' AND status = 'pending'`, [orderId]);
+      return;
+    }
 
     // 1) online refund via Razorpay
     const pay = await this.dataSource.query(
@@ -2229,7 +2256,7 @@ export class OrdersService {
     await this.historyRepo.save(this.historyRepo.create({ orderId: id, status: dto.status, note: dto.note }));
     if (dto.status === 'delivered') {
       // scratch card minted at delivery — reward decided server-side, once per order
-      this.scratch.createForOrder(id, Number(order.userId)).catch(() => {});
+      if (order.userId) this.scratch.createForOrder(id, Number(order.userId)).catch(() => {});
     }
 
     /* COD: collected on the doorstep → mark the payment row paid.
@@ -2321,6 +2348,9 @@ export class OrdersService {
     }
     /* WhatsApp: the customer hears about the moments that matter (queued, never blocks). */
     void this.notify.statusChanged(id, dto.status);
+    /* a partner kitchen's delivery: tell their system */
+    const ev = saved.merchantId ? eventForStatus(dto.status) : null;
+    if (ev) void queueMerchantEvent(this.dataSource, id, ev);
     return saved;
   }
 

@@ -36,6 +36,7 @@ import { verifyAdminJwt } from './admin-auth.guard';
 const PATH_SECTION: { path: RegExp; section: string }[] = [
   { path: /^\/orders\/[^/]+\/refund/, section: 'payments' },
   { path: /^\/rider-onboarding/, section: 'rider_onboarding' },
+  { path: /^\/merchants/, section: 'merchants' },
   { path: /^\/rider-pay\/handover/, section: 'pos' },   // cashier receives a rider's cash at the counter
   { path: /^\/rider-pay/, section: 'rider_pay' },
   { path: /^\/pos\/reports/, section: 'pos_reports' },

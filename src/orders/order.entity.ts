@@ -4,7 +4,8 @@ import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateCol
 export class Order {
   @PrimaryGeneratedColumn({ type: 'bigint' }) id!: number;
   @Column({ name: 'order_number', type: 'varchar' }) orderNumber!: string;
-  @Column({ name: 'user_id', type: 'bigint' }) userId!: number;
+  /* null for a partner kitchen's delivery (merchant_id set instead) */
+  @Column({ name: 'user_id', type: 'bigint', nullable: true }) userId!: number;
   @Column({ name: 'address_id', type: 'bigint', nullable: true }) addressId!: number;
   @Column({ name: 'coupon_id', type: 'bigint', nullable: true }) couponId!: number;
   @Column({ type: 'numeric' }) subtotal!: number;
@@ -81,4 +82,9 @@ export class Order {
   @Column({ name: 'delivery_issue', type: 'varchar', length: 20, nullable: true }) deliveryIssue!: string | null;
   @Column({ name: 'delivery_issue_note', type: 'varchar', length: 200, nullable: true }) deliveryIssueNote!: string | null;
   @Column({ name: 'delivery_issue_at', type: 'timestamptz', nullable: true }) deliveryIssueAt!: Date | null;
+  /* multi-merchant (migrations/2026-12-12-merchants.sql): a partner kitchen's
+     delivery, collected at pickup_* and dropped at the customer */
+  @Column({ name: 'merchant_id', type: 'bigint', nullable: true }) merchantId!: number | null;
+  @Column({ name: 'pickup_lat', type: 'numeric', precision: 10, scale: 7, nullable: true }) pickupLat!: number | null;
+  @Column({ name: 'pickup_lng', type: 'numeric', precision: 10, scale: 7, nullable: true }) pickupLng!: number | null;
 }

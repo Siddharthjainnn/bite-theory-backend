@@ -14,6 +14,13 @@ export interface Q {
 }
 
 export const ACTIVE_TRIP = `('planned','picked_up')`;
+
+/* Multi-merchant: one trip collects from one place. `me` is the order being
+   placed, read from query parameter $n. */
+const ME = (n: number) => `(SELECT merchant_id, pickup_lat, pickup_lng FROM orders WHERE id = $${n}) me`;
+const SAME_PICKUP = `(o2.merchant_id IS NOT DISTINCT FROM me.merchant_id
+  AND o2.pickup_lat IS NOT DISTINCT FROM me.pickup_lat
+  AND o2.pickup_lng IS NOT DISTINCT FROM me.pickup_lng)`;
 export const LIVE_ORDER = `('order_received','order_confirmed','preparing_food','food_ready','assigned_to_delivery','out_for_delivery','arriving_soon')`;
 
 /**
@@ -119,15 +126,26 @@ export async function attachToTrip(
       [opts.tripId, riderId],
     );
     if (!t) throw new Error('That trip is no longer open for this rider.');
+    const [mixed] = await q.query(
+      `SELECT 1 FROM trip_stops s JOIN orders o2 ON o2.id = s.order_id, ${ME(2)}
+        WHERE s.trip_id = $1 AND NOT ${SAME_PICKUP} LIMIT 1`,
+      [opts.tripId, orderId],
+    );
+    if (mixed) throw new Error('That trip collects from a different kitchen. Give this order its own trip.');
     tripId = Number(t.id);
   } else {
+    /* the rider's planned trip with room that collects from the SAME place
+       (our kitchen, or the same partner kitchen) */
     const [t] = await q.query(
       `SELECT t.id FROM delivery_trips t
+         CROSS JOIN ${ME(3)}
          LEFT JOIN trip_stops s ON s.trip_id = t.id
+         LEFT JOIN orders o2 ON o2.id = s.order_id
         WHERE t.rider_id = $1 AND t.status = 'planned'
-        GROUP BY t.id HAVING COUNT(s.id) < $2
+        GROUP BY t.id
+       HAVING COUNT(s.id) < $2 AND COALESCE(bool_and(o2.id IS NULL OR ${SAME_PICKUP}), true)
         ORDER BY t.id LIMIT 1`,
-      [riderId, capacity],
+      [riderId, capacity, orderId],
     );
     if (t) tripId = Number(t.id);
   }

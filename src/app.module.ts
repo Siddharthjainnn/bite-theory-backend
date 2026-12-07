@@ -54,6 +54,7 @@ import { StorefrontModule } from './storefront/storefront.module';
 import { PosModule } from './pos/pos.module';
 import { IncentivesModule } from './incentives/incentives.module';
 import { OnboardingModule } from './onboarding/onboarding.module';
+import { MerchantsModule } from './merchants/merchants.module';
 import { RiderPayModule } from './riderpay/riderpay.module';
 
 @Module({
@@ -121,6 +122,7 @@ import { RiderPayModule } from './riderpay/riderpay.module';
     PosModule,
     IncentivesModule,
     OnboardingModule,
+    MerchantsModule,
     RiderPayModule,
   ],
   controllers: [AppController],

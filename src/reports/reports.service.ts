@@ -43,7 +43,8 @@ export class ReportsService {
    */
   private where(f: ReportFilters, opts: { deliveredOnly?: boolean; alias?: string } = {}) {
     const a = opts.alias || 'o';
-    const conds: string[] = [`${a}.deleted_at IS NULL`];
+    /* partner kitchens' deliveries are not our sales (Admin → Merchants has them) */
+    const conds: string[] = [`${a}.deleted_at IS NULL`, `${a}.merchant_id IS NULL`];
     const params: any[] = [];
     let i = 1;
 

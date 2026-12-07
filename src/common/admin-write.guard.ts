@@ -58,6 +58,11 @@ export class AdminWriteGuard implements CanActivate {
     { method: 'POST', path: /^\/referrals\/claim$/ },       // new user enters a friend's code
     { method: 'POST', path: /^\/thali-templates\/[^/]+\/price-check$/ }, // customer thali price validation (read-effect)
     { method: 'POST', path: /^\/scratch-cards\/[^/]+\/scratch$/ },       // customer reveals their scratch card
+    /* Partner kitchens: MerchantAuthGuard on the controller checks the
+       merchant session or API key (login itself is throttled 5/min). */
+    { method: 'POST', path: /^\/merchant-api\/v1\// },
+    { method: 'PUT', path: /^\/merchant-api\/v1\// },
+    { method: 'DELETE', path: /^\/merchant-api\/v1\// },
   ];
 
   /**

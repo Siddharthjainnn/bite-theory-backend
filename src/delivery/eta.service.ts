@@ -79,6 +79,7 @@ export class EtaService {
     const [r] = await this.ds.query(
       `SELECT COUNT(*)::int AS n FROM orders
         WHERE status IN ('order_received','order_confirmed','preparing_food')
+          AND merchant_id IS NULL
           AND ($1::bigint IS NULL OR id <> $1)`,
       [exceptId ?? null],
     );
@@ -183,6 +184,7 @@ export class EtaService {
          FROM orders o
         WHERE o.status = 'delivered' AND o.delivered_at > now() - interval '30 days'
           AND COALESCE(o.fulfillment, 'delivery') = 'delivery'
+          AND o.merchant_id IS NULL
         ORDER BY o.delivered_at DESC LIMIT 20000`,
     );
 

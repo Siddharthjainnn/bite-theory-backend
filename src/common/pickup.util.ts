@@ -42,6 +42,56 @@ export async function pickupPoint(ds: DataSource): Promise<PickupPoint> {
   };
 }
 
+/**
+ * Multi-merchant: a partner kitchen's delivery is collected at that kitchen.
+ * `key` groups orders that share a pickup: only those may ride one trip.
+ */
+export interface OrderPickup extends PickupPoint {
+  key: string;
+  merchantId: number | null;
+}
+
+export const KITCHEN_KEY = 'kitchen';
+
+/** The pickup key of an orders row (needs merchant_id, pickup_lat, pickup_lng). */
+export function pickupKeyOf(row: any): string {
+  if (row?.merchant_id == null) return KITCHEN_KEY;
+  return `m${Number(row.merchant_id)}@${Number(row.pickup_lat).toFixed(5)},${Number(row.pickup_lng).toFixed(5)}`;
+}
+
+/** A merchant order's pickup, from its own row; null for our own orders. */
+export function merchantPickupOf(row: any): OrderPickup | null {
+  if (row?.merchant_id == null) return null;
+  const lat = row.pickup_lat != null ? Number(row.pickup_lat) : null;
+  const lng = row.pickup_lng != null ? Number(row.pickup_lng) : null;
+  return {
+    key: pickupKeyOf(row), merchantId: Number(row.merchant_id), outletId: null,
+    name: row.pickup_name || 'Partner kitchen', address: row.pickup_address ?? null,
+    phone: row.pickup_phone ?? null, lat, lng, mapsUrl: mapsLink(null, lat, lng, row.pickup_address),
+  };
+}
+
+/** Where each of these orders is collected. */
+export async function pickupsFor(ds: DataSource, orderIds: number[]): Promise<Map<number, OrderPickup>> {
+  const out = new Map<number, OrderPickup>();
+  if (!orderIds.length) return out;
+  let rows: any[] = [];
+  try {
+    rows = await ds.query(
+      `SELECT id, merchant_id, pickup_name, pickup_address, pickup_phone, pickup_lat, pickup_lng
+         FROM orders WHERE id = ANY($1)`, [orderIds]);
+  } catch { /* merchants not migrated: everything is ours */ }
+  let kitchen: OrderPickup | null = null;
+  for (const id of orderIds) {
+    const row = rows.find((r) => Number(r.id) === Number(id));
+    const m = merchantPickupOf(row);
+    if (m) { out.set(Number(id), m); continue; }
+    if (!kitchen) kitchen = { ...(await pickupPoint(ds)), key: KITCHEN_KEY, merchantId: null };
+    out.set(Number(id), kitchen);
+  }
+  return out;
+}
+
 export function mapsLink(own: string | null, lat: number | null, lng: number | null, address?: string | null) {
   if (own && /^https:\/\//.test(own)) return own;
   if (lat != null && lng != null) return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;

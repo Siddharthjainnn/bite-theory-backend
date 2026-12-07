@@ -10,7 +10,8 @@ import { OrdersService } from '../orders/orders.service';
 import { MailService } from '../common/mail.service';
 import { NotifyService } from '../notify/notify.service';
 import { EtaService } from './eta.service';
-import { TripsService, RiderStatus } from './trips.service';
+import { TripsService, RiderStatus, PlannedOrder } from './trips.service';
+import { KITCHEN_KEY } from '../common/pickup.util';
 import {
   PoolOrder,
   bestRoute,
@@ -128,10 +129,10 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       readyInMin: Math.max(0, Math.round((p.readyAt - now) / MIN)),
     });
 
-    const pinned = all.filter(
+    const pinnedAll = all.filter(
       (p) => Number.isFinite(p.dest.lat) && Number.isFinite(p.dest.lng),
     );
-    for (const p of all.filter((x) => !pinned.includes(x))) {
+    for (const p of all.filter((x) => !pinnedAll.includes(x))) {
       out.push({
         ...base(p),
         kind: 'no_pin',
@@ -139,6 +140,13 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
           'No map pin on this address. Call the customer, then assign by hand.',
       });
     }
+    /* Partner kitchens' parcels: one rider each, ranked by who can reach that
+       kitchen as the parcel is ready (no sharing across kitchens). */
+    const taken = new Set<number>();
+    for (const p of pinnedAll.filter((x) => x.pickupKey !== KITCHEN_KEY)) {
+      out.push(this.partnerSuggestion(p, riders, taken, store, mpk, cfg, stats, now, base(p)));
+    }
+    const pinned = pinnedAll.filter((x) => x.pickupKey === KITCHEN_KEY);
     if (!store) {
       for (const p of pinned)
         out.push({
@@ -156,7 +164,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     /* 1) Join a planned trip that still has room. */
     let pool = [...pinned];
     const open = (await this.trips.openTrips()).filter(
-      (t) => t.status === 'planned',
+      (t) => t.status === 'planned' && !t.pickupFrom,
     );
     for (const t of open) {
       const r = riders.find((x) => x.id === t.riderId);
@@ -208,7 +216,6 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
     const plans = formTrips(pool, store, mpk, cfg).sort(
       (a, b) => a.departAt - b.departAt,
     );
-    const taken = new Set<number>();
     for (const plan of plans) {
       const members = plan.orderIds.map(
         (id) => pool.find((p) => p.orderId === id)!,
@@ -279,6 +286,39 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
       generatedAt: new Date(now).toISOString(),
       suggestions: out,
       riders,
+    };
+  }
+
+  /** One partner-kitchen parcel: the best own rider to collect it, else Porter. */
+  private partnerSuggestion(
+    p: PlannedOrder, riders: RiderStatus[], taken: Set<number>, store: any, mpk: number,
+    cfg: any, stats: any, now: number,
+    b: { orderId: number; orderNumber: string; readyAt: string; readyInMin: number },
+  ): Suggestion {
+    const origin = TripsService.originOf([p], store);
+    const ranked = rankRiders(
+      TripsService.atPickup(riders.filter((r) => !taken.has(r.id)), origin, store, mpk, now),
+      p.readyAt, p.codAmount, now,
+    );
+    const rider = ranked[0];
+    const late = rider ? riderLateMin(rider, p.readyAt, now) : Infinity;
+    const at = p.pickup?.name || 'the partner kitchen';
+    if (rider && late <= cfg.batchReadyGapMin) {
+      taken.add(rider.id);
+      return {
+        ...b, kind: 'rider', riderId: rider.id, riderName: rider.name, riderLabel: rider.label,
+        riderLateMin: Math.round(late),
+        reason: late > 0
+          ? `${rider.name} can reach ${at} ~${Math.round(late)} min after the parcel is ready.`
+          : `${rider.name} can reach ${at} as the parcel is ready.`,
+      };
+    }
+    const bookAt = porterBookAt(p.readyAt, stats, cfg);
+    const inMin = Math.round((bookAt - now) / MIN);
+    return {
+      ...b, kind: 'porter', porterBookAt: new Date(bookAt).toISOString(), porterBookInMin: inMin,
+      reason: `${rider ? `Nearest own rider (${rider.name}) is ~${Math.round(late)} min late for ${at}.` : 'No own rider free.'} `
+        + (inMin <= 0 ? 'Book Porter now.' : `Book Porter in ${inMin} min.`),
     };
   }
 
@@ -392,6 +432,7 @@ export class DispatchService implements OnModuleInit, OnModuleDestroy {
         WHERE status IN ('order_confirmed','preparing_food','food_ready','assigned_to_delivery','out_for_delivery','arriving_soon')
           AND COALESCE(fulfillment, 'delivery') = 'delivery'
           AND promised_at IS NOT NULL AND delay_notified_at IS NULL
+          AND merchant_id IS NULL
         ORDER BY promised_at LIMIT 100`,
     );
     let sent = 0;

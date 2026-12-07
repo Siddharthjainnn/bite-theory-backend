@@ -14,7 +14,7 @@ import { NotifyService } from '../notify/notify.service';
 import { IncentivesService } from '../incentives/incentives.service';
 import { perOrderBonuses } from '../incentives/incentives.algo';
 import { EtaService } from './eta.service';
-import { TripsService } from './trips.service';
+import { PlannedOrder, TripsService } from './trips.service';
 import { haversineKm } from '../common/geo.util';
 import {
   OfferRider,
@@ -26,7 +26,7 @@ import {
   DEFAULT_OFFER_SETTINGS,
 } from './offers.algo';
 import { PoolOrder, areaIssues } from './dispatch.algo';
-import { pickupPoint, PickupPoint } from '../common/pickup.util';
+import { KITCHEN_KEY, merchantPickupOf, pickupPoint, PickupPoint } from '../common/pickup.util';
 
 /** Statuses after the kitchen accepted, while nobody carries the order yet. */
 const POOL_SQL = `
@@ -56,6 +56,10 @@ export interface RiderOfferView {
   extraKm: number | null;
   /** where to collect it */
   pickup: Pick<PickupPoint, 'name' | 'address' | 'lat' | 'lng' | 'mapsUrl'> | null;
+  /** a partner kitchen's parcel (not cooked by us) */
+  partner: boolean;
+  /** rider's last fix → pickup, straight line (partner parcels) */
+  pickupKm: number | null;
   /** ready-made lines for the phone's alarm notification */
   /** incentive bonuses already inside `pay` (peak, rain, long distance) */
   bonuses: { label: string; amount: number }[];
@@ -117,14 +121,13 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
    * together, extra distance within the limit). Cheapest extra km wins.
    */
   private async addons(
-    pool: PoolOrder[], riders: OfferRider[], cfg: any, now: number,
+    pool: PlannedOrder[], riders: OfferRider[], cfg: any, now: number,
   ): Promise<Map<number, { riderId: number; tripId: number; extraKm: number }>> {
     const out = new Map<number, { riderId: number; tripId: number; extraKm: number }>();
     if (Number(cfg.batchMaxOrders) <= 1) return out;
     const holders = riders.filter((r) => r.state === 'assigned' && r.plannedOrders < r.capacity);
     if (!holders.length) return out;
-    const store = await this.trips.store();
-    if (!store) return out;
+    const kitchen = await this.trips.store();
     const rows = await this.ds.query(
       `SELECT t.id AS trip_id, t.rider_id, s.order_id
          FROM delivery_trips t JOIN trip_stops s ON s.trip_id = t.id
@@ -133,7 +136,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
     if (!rows.length) return out;
     const tripPool = await this.trips.poolOrders(rows.map((r: any) => Number(r.order_id)), now);
     const byId = new Map(tripPool.map((p) => [p.orderId, p]));
-    const trips = new Map<number, { riderId: number; stops: PoolOrder[] }>();
+    const trips = new Map<number, { riderId: number; stops: PlannedOrder[] }>();
     for (const r of rows) {
       const t = Number(r.trip_id);
       if (!trips.has(t)) trips.set(t, { riderId: Number(r.rider_id), stops: [] });
@@ -146,6 +149,10 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       let best: { riderId: number; tripId: number; extraKm: number } | null = null;
       for (const [tripId, t] of trips) {
         if (!t.stops.length || !t.stops.every(ok)) continue;
+        /* one trip collects from one place */
+        if (t.stops.some((x) => x.pickupKey !== p.pickupKey)) continue;
+        const store = TripsService.originOf(t.stops, kitchen);
+        if (!store) continue;
         const readies = [...t.stops.map((x) => x.readyAt), p.readyAt];
         if ((Math.max(...readies) - Math.min(...readies)) / 60_000 > Number(cfg.batchReadyGapMin)) continue;
         if (areaIssues([...t.stops, p], store, cfg).length) continue;
@@ -220,6 +227,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
           AND answered_at < now() - interval '30 seconds'`, [ids]);
 
     const s = OffersService.settingsOf(cfg);
+    const [store, mpk] = await Promise.all([this.trips.store(), this.eta.minPerKm(new Date(now))]);
     const [pool, riders, existing, meta] = await Promise.all([
       this.trips.poolOrders(ids, now),
       this.trips.riders(now),
@@ -245,7 +253,11 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
 
     for (const p of pool) {
       const m = info.get(p.orderId);
-      const ranked = rankForOffer(candidates, p.readyAt, p.codAmount, now, s).map((r) => r.id);
+      /* a partner kitchen's parcel: rank by who can reach THAT kitchen in time */
+      const field = p.pickupKey === KITCHEN_KEY
+        ? candidates
+        : TripsService.atPickup(riders, TripsService.originOf([p], store), store, mpk, now) as unknown as OfferRider[];
+      const ranked = rankForOffer(field, p.readyAt, p.codAmount, now, s).map((r) => r.id);
       const st = byOrder.get(p.orderId) || { ringing: [], done: [] };
       const fit = addon.get(p.orderId);
       const plan = planOffer(ranked, {
@@ -304,7 +316,8 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       `SELECT ro.order_id, ro.wave, ro.offered_at, ro.addon_trip_id, ro.extra_km,
               o.order_number, o.delivery_address, o.distance_km, o.delivery_lat, o.delivery_lng,
               o.total, o.wallet_used, o.tip, o.status, o.ready_at, o.accepted_at, o.placed_at,
-              o.prep_estimate_min,
+              o.prep_estimate_min, o.merchant_id, o.pickup_name, o.pickup_address, o.pickup_phone,
+              o.pickup_lat, o.pickup_lng,
               p.method AS pay_method, p.status AS pay_status,
               (SELECT COALESCE(SUM(quantity), 0) FROM order_items oi WHERE oi.order_id = o.id)::int AS items
          FROM rider_offers ro
@@ -317,15 +330,24 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
     const { settings, cfg } = await this.eta.config();
     const store = await this.trips.store();
     const pick = await pickupPoint(this.ds).catch(() => null);
-    const pickup = pick ? { name: pick.name, address: pick.address, lat: pick.lat, lng: pick.lng, mapsUrl: pick.mapsUrl } : null;
+    const ours = pick ? { name: pick.name, address: pick.address, lat: pick.lat, lng: pick.lng, mapsUrl: pick.mapsUrl } : null;
+    const [me] = await this.ds.query(`SELECT current_lat, current_lng FROM delivery_partners WHERE id = $1`, [riderId]);
     const defaultPrep = Number(settings.avgPrepMinutes) || 20;
     const schemes = this.incentives ? await this.incentives.schemes() : [];
     return rows.map((o: any) => {
+      const partner = merchantPickupOf(o);
+      const pickup = partner
+        ? { name: partner.name, address: partner.address, lat: partner.lat, lng: partner.lng, mapsUrl: partner.mapsUrl }
+        : ours;
+      const from = partner && partner.lat != null ? { lat: partner.lat, lng: Number(partner.lng) } : store;
       const km = o.distance_km != null
         ? Number(o.distance_km)
-        : store && o.delivery_lat != null
-          ? Math.round(haversineKm(store.lat, store.lng, Number(o.delivery_lat), Number(o.delivery_lng)) * 10) / 10
+        : from && o.delivery_lat != null
+          ? Math.round(haversineKm(from.lat, from.lng, Number(o.delivery_lat), Number(o.delivery_lng)) * 10) / 10
           : null;
+      const pickupKm = partner && partner.lat != null && me?.current_lat != null
+        ? Math.round(haversineKm(Number(me.current_lat), Number(me.current_lng), partner.lat, Number(partner.lng)) * 10) / 10
+        : null;
       const cash = o.pay_method === 'cod' && o.pay_status === 'pending'
         ? Math.max(0, Number(o.total) - Number(o.wallet_used || 0)) : 0;
       const readyAt = TripsService.readyAtOf(o, defaultPrep, now);
@@ -345,7 +367,7 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         : `New order ${o.order_number} · earn ₹${pay}`;
       const alarmText = addon
         ? `${extraKm ? `+${extraKm} km on your trip` : 'On the way of your trip'} · ${money} · same pickup${bonusText}`
-        : `Pick up at ${pickup?.name || 'the kitchen'}${km != null ? ` · ${km} km to customer` : ''} · ${money}`
+        : `Pick up at ${pickup?.name || 'the kitchen'}${pickupKm != null ? ` (${pickupKm} km from you)` : ''}${km != null ? ` · ${km} km to customer` : ''} · ${money}`
           + (readyIn ? ` · ready in ${readyIn} min` : ' · food ready') + bonusText;
       return {
         orderId: Number(o.order_id),
@@ -361,6 +383,8 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
         addon,
         extraKm,
         pickup,
+        partner: !!partner,
+        pickupKm,
         alarmTitle,
         alarmText,
         items: Number(o.items) || 0,
