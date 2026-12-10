@@ -6,13 +6,14 @@
  *   2. WHICH orders should ride together?     formTrips()
  *   3. WHO should carry them?                 rankRiders() / porterBookAt()
  *
- * Distances are straight-line km. Instead of paying for road routing, the
- * model learns an "effective speed" per hour band: straight-line km divided
- * by real pickup-to-delivered minutes. That one number absorbs road detours,
- * traffic, parking and the OTP at the door, and it is measured from this
- * kitchen's own deliveries (see EtaService.recompute).
+ * Distances are road km: an order's kitchen → customer distance comes from
+ * Google's two-wheeler route (RoadDistanceService); between two pins without
+ * a route, the straight line × ROAD_FACTOR. The model learns an "effective
+ * speed" per hour band: road km divided by real pickup-to-delivered minutes.
+ * That one number absorbs traffic, parking and the OTP at the door, and it is
+ * measured from this kitchen's own deliveries (see EtaService.recompute).
  */
-import { haversineKm } from '../common/geo.util';
+import { haversineKm, roadFactor } from '../common/geo.util';
 
 /* ─────────────────────────── configuration ─────────────────────────── */
 
@@ -319,7 +320,9 @@ export interface Pt {
 
 /** Minutes to drive between two points at the learned effective speed. */
 export function driveMin(a: Pt, b: Pt, minPerKm: number): number {
-  return haversineKm(a.lat, a.lng, b.lat, b.lng) * minPerKm;
+  /* the learned speed is per road km; between two pins we only know the
+     straight line, so scale it by the city's detour factor */
+  return haversineKm(a.lat, a.lng, b.lat, b.lng) * roadFactor() * minPerKm;
 }
 
 /** Median minutes-per-km for planning (not the cautious promise number). */

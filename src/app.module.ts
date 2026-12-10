@@ -42,6 +42,7 @@ import { AdminUserModule } from './admin_users/admin_users.module';
 import { AuditLogModule } from './audit_logs/audit_logs.module';
 import { SettingsModule } from './settings/settings.module';
 import { BrandsModule } from './brands/brands.module';
+import { RoadDistanceModule } from './common/road-distance.service';
 import { ThaliModule } from './thali/thali.module';
 import { ScratchModule } from './scratch/scratch.module';
 import { FlashModule } from './flash/flash.module';
@@ -111,6 +112,7 @@ import { RiderPayModule } from './riderpay/riderpay.module';
     UploadModule,
     SettingsModule,
     BrandsModule,
+    RoadDistanceModule,
     ThaliModule,
     ScratchModule,
     FlashModule,

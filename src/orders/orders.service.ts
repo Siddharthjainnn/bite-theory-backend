@@ -16,6 +16,7 @@ import {
 import { computeCouponDiscount } from '../coupons/coupon.util';
 import { RazorpayService } from './razorpay.service';
 import { haversineKm } from '../common/geo.util';
+import { RoadDistanceService, estimateRoadKm, orderFactor, roadFactor } from '../common/road-distance.service';
 import { MailService } from '../common/mail.service';
 import { SettingsService } from '../settings/settings.service';
 import { ThaliService } from '../thali/thali.service';
@@ -54,6 +55,7 @@ export class OrdersService {
     private readonly notify: NotifyService,
     @Optional() private readonly incentives?: IncentivesService,
     @Optional() private readonly riderPay?: RiderPayService,
+    @Optional() private readonly road?: RoadDistanceService,
   ) {}
 
   async findAll(filters: { userId?: number; deliveryPartnerId?: number; active?: boolean; brandId?: number } = {}) {
@@ -442,7 +444,7 @@ export class OrdersService {
   private returnMinutes(cfg: any, order: Order): number | null {
     if (cfg.storeLat == null || order.deliveryLat == null) return null;
     const km = haversineKm(Number(order.deliveryLat), Number(order.deliveryLng),
-      Number(cfg.storeLat), Number(cfg.storeLng));
+      Number(cfg.storeLat), Number(cfg.storeLng)) * roadFactor();
     return km * (60 / normalizeDispatch(cfg.dispatchConfig).defaultSpeedKmph);
   }
 
@@ -815,6 +817,14 @@ export class OrdersService {
     const kmph = Number(cfg.avgRiderKmph) || 20;
     const prepMin = Number(cfg.avgPrepMinutes) || 20;
     const minsFromKm = (km: number) => (km / kmph) * 60;
+    /* riders drive roads, not straight lines: this order's road/straight
+       ratio (from its Google route) turns live straight-line gaps into road km */
+    const roadF = orderFactor(
+      full.distanceKm != null ? Number(full.distanceKm) : null,
+      store ? { lat: store.lat, lng: store.lng } : null,
+      destLat != null && destLng != null ? { lat: destLat, lng: destLng } : null,
+    );
+    const roadKm = (aLat: number, aLng: number, bLat: number, bLng: number) => haversineKm(aLat, aLng, bLat, bLng) * roadF;
     const hasRider = partner?.lat != null && partner?.lng != null;
     const pickedUp = full.pickedUpAt != null;
     const terminal = ['delivered', 'cancelled'].includes(String(full.status));
@@ -823,7 +833,7 @@ export class OrdersService {
       if (hasRider && pickedUp) {
         /* LEG 2: rider has the food and is driving to the customer.
            Count down purely on the rider's live position → home. */
-        const remainKm = haversineKm(Number(partner.lat), Number(partner.lng), destLat, destLng);
+        const remainKm = roadKm(Number(partner.lat), Number(partner.lng), destLat, destLng);
         etaMinutes = Math.max(1, Math.round(minsFromKm(remainKm)));
       } else if (store) {
         /* LEG 1: food not yet picked up. Full journey estimate:
@@ -832,7 +842,7 @@ export class OrdersService {
            + restaurant→home drive. */
         let toRestaurantMin = 0;
         if (hasRider) {
-          const toStoreKm = haversineKm(Number(partner.lat), Number(partner.lng), store.lat, store.lng);
+          const toStoreKm = roadKm(Number(partner.lat), Number(partner.lng), store.lat, store.lng);
           toRestaurantMin = minsFromKm(toStoreKm);
         }
 
@@ -846,7 +856,7 @@ export class OrdersService {
           prepRemaining = Math.max(0, prepMin - elapsedMin);
         }
 
-        const storeToHomeKm = haversineKm(store.lat, store.lng, destLat, destLng);
+        const storeToHomeKm = roadKm(store.lat, store.lng, destLat, destLng);
         etaMinutes = Math.max(
           1,
           Math.round(toRestaurantMin + prepRemaining + minsFromKm(storeToHomeKm)),
@@ -854,7 +864,7 @@ export class OrdersService {
       } else if (hasRider) {
         /* no store pin configured but we have a rider fix — best effort:
            straight rider→home, plus prep if not yet picked up. */
-        const remainKm = haversineKm(Number(partner.lat), Number(partner.lng), destLat, destLng);
+        const remainKm = roadKm(Number(partner.lat), Number(partner.lng), destLat, destLng);
         etaMinutes = Math.max(1, Math.round(minsFromKm(remainKm) + (pickedUp ? 0 : prepMin)));
       }
     }
@@ -879,14 +889,14 @@ export class OrdersService {
           const chainKm = (from: { lat: number; lng: number }) => {
             let km = 0, here = from;
             for (const pt of [...pts, { lat: destLat, lng: destLng }]) {
-              km += haversineKm(here.lat, here.lng, pt.lat, pt.lng); here = pt;
+              km += roadKm(here.lat, here.lng, pt.lat, pt.lng); here = pt;
             }
             return km;
           };
           if (hasRider && pickedUp) {
             etaMinutes = Math.max(1, Math.round(minsFromKm(chainKm({ lat: Number(partner.lat), lng: Number(partner.lng) }))));
           } else if (store && etaMinutes != null) {
-            const direct = haversineKm(store.lat, store.lng, destLat, destLng);
+            const direct = roadKm(store.lat, store.lng, destLat, destLng);
             etaMinutes = Math.round(etaMinutes + minsFromKm(chainKm(store) - direct));
           }
         }
@@ -1130,7 +1140,7 @@ export class OrdersService {
     }
 
     const { deliveryCharge, distanceKm, etaMinutes } =
-      this.deliveryPricing(cfg, subtotal - discount, dLat, dLng);
+      await this.deliveryPricing(cfg, subtotal - discount, dLat, dLng);
     const tip = Math.max(0, Math.min(Number(input.tipAmount) || 0, 500)); // cap ₹500
     let payable = subtotal - discount + deliveryCharge + tip;
 
@@ -1217,7 +1227,7 @@ export class OrdersService {
 
     const subtotal = Math.max(0, Number(input.subtotal) || 0);
     const { deliveryCharge, distanceKm, etaMinutes } =
-      this.deliveryPricing(cfg, subtotal, dLat, dLng);
+      await this.deliveryPricing(cfg, subtotal, dLat, dLng);
 
     // radius check — is this address even deliverable?
     const radius = Number(cfg.deliveryRadiusKm) || 0;
@@ -1250,11 +1260,13 @@ export class OrdersService {
    * createPaymentOrder (priceCart) and checkout — so the Razorpay amount
    * and the final order total can never disagree.
    */
-  private deliveryPricing(
+  private async deliveryPricing(
     cfg: any, netSubtotal: number,
     dLat: number | null, dLng: number | null,
-  ): { deliveryCharge: number; distanceKm: number | null; etaMinutes: number } {
-    const distanceKm = this.distKmOrNull(cfg, dLat, dLng);
+  ): Promise<{ deliveryCharge: number; distanceKm: number | null; etaMinutes: number; distanceSource: 'road' | 'estimate' | null }> {
+    const leg = await this.roadLeg(cfg, dLat, dLng);
+    const distanceKm = leg ? leg.km : null;
+    const distanceSource = leg ? leg.source : null;
 
     // Distance-based free-delivery threshold: nearer customers unlock free
     // delivery on smaller orders, farther ones need a bigger order.
@@ -1262,12 +1274,12 @@ export class OrdersService {
     // Falls back to the flat freeDeliveryAbove when distance isn't known yet.
     const freeThreshold = OrdersService.freeDeliveryThreshold(cfg, distanceKm);
     if (netSubtotal >= freeThreshold) {
-      return { deliveryCharge: 0, distanceKm, etaMinutes: this.etaFor(cfg, dLat, dLng) };
+      return { deliveryCharge: 0, distanceKm, etaMinutes: this.etaFor(cfg, distanceKm), distanceSource };
     }
 
     if (distanceKm == null) {
       // no store pin or no dest coords yet → flat legacy charge, default ETA
-      return { deliveryCharge: Number(cfg.deliveryCharge), distanceKm: null, etaMinutes: 35 };
+      return { deliveryCharge: Number(cfg.deliveryCharge), distanceKm: null, etaMinutes: 35, distanceSource: null };
     }
     const radius = Number(cfg.deliveryRadiusKm) || 0;
     if (radius > 0 && distanceKm > radius) {
@@ -1278,16 +1290,19 @@ export class OrdersService {
     const deliveryCharge = distanceKm <= freeKm
       ? 0
       : Math.round(Number(cfg.baseDeliveryCharge) + distanceKm * Number(cfg.perKmCharge));
-    return { deliveryCharge, distanceKm, etaMinutes: this.etaFor(cfg, dLat, dLng) };
+    return { deliveryCharge, distanceKm, etaMinutes: this.etaFor(cfg, distanceKm), distanceSource };
   }
 
-  private distKmOrNull(cfg: any, dLat: number | null, dLng: number | null): number | null {
+  /** Kitchen → customer by road (Google route, else straight line × ROAD_FACTOR). */
+  private async roadLeg(cfg: any, dLat: number | null, dLng: number | null) {
     if (cfg.storeLat == null || cfg.storeLng == null || dLat == null || dLng == null) return null;
-    return haversineKm(Number(cfg.storeLat), Number(cfg.storeLng), Number(dLat), Number(dLng));
+    const from = { lat: Number(cfg.storeLat), lng: Number(cfg.storeLng) };
+    const to = { lat: Number(dLat), lng: Number(dLng) };
+    if (this.road) return this.road.between(from, to);
+    return { km: estimateRoadKm(from, to), minutes: null, source: 'estimate' as const };
   }
 
-  private etaFor(cfg: any, dLat: number | null, dLng: number | null): number {
-    const d = this.distKmOrNull(cfg, dLat, dLng);
+  private etaFor(cfg: any, d: number | null): number {
     if (d == null) return 35;
     const kmph = Number(cfg.avgRiderKmph) || 20;
     return Math.round((Number(cfg.avgPrepMinutes) || 20) + (d / kmph) * 60);
@@ -1329,7 +1344,8 @@ export class OrdersService {
       : 0;
 
     /* Filled inside the transaction, used after it commits (see below). */
-    let promiseFor: { orderId: number; lines: { productId: number | null; quantity: number }[]; distanceKm: number | null; pickup?: boolean } | null = null;
+    let promiseFor: { orderId: number; lines: { productId: number | null; quantity: number }[]; distanceKm: number | null; pickup?: boolean; distanceSource?: string | null } | null = null;
+    let distanceSource: 'road' | 'estimate' | null = null;
 
     const pickup = dto.fulfillment === 'pickup';
 
@@ -1497,9 +1513,10 @@ export class OrdersService {
 
       /* 5b) distance: SAME formula as priceCart (radius reject, tiered charge, ETA) */
       const dp = pickup
-        ? { deliveryCharge: 0, distanceKm: null as number | null, etaMinutes: Number(cfg.avgPrepMinutes) || 20 }
-        : this.deliveryPricing(cfg, subtotal - discount, deliveryLat, deliveryLng);
+        ? { deliveryCharge: 0, distanceKm: null as number | null, etaMinutes: Number(cfg.avgPrepMinutes) || 20, distanceSource: null }
+        : await this.deliveryPricing(cfg, subtotal - discount, deliveryLat, deliveryLng);
       const distanceKm = dp.distanceKm;
+      distanceSource = dp.distanceSource;
       const etaMinutes = dp.etaMinutes;
       if (dp.deliveryCharge !== deliveryCharge) {
         payable += dp.deliveryCharge - deliveryCharge; // adjust payable by the delta
@@ -1736,6 +1753,7 @@ export class OrdersService {
         ],
         distanceKm: pickup ? 0 : distanceKm,
         pickup,
+        distanceSource,
       };
       return { ...order, id: orderId, items: lines, pointsEarned: points };
     });
@@ -1771,7 +1789,14 @@ export class OrdersService {
   }
 
   /** Quote the range for a just-placed order and save the high end as the promise. */
-  private async stampPromise(p: { orderId: number; lines: { productId: number | null; quantity: number }[]; distanceKm: number | null; pickup?: boolean }) {
+  private async stampPromise(p: { orderId: number; lines: { productId: number | null; quantity: number }[]; distanceKm: number | null; pickup?: boolean; distanceSource?: string | null }) {
+    /* how distance_km was measured (road / estimate); after commit, so an
+       un-migrated column can never lose the order */
+    if (p.distanceSource) {
+      try {
+        await this.dataSource.query(`UPDATE orders SET distance_source = $2 WHERE id = $1`, [p.orderId, p.distanceSource]);
+      } catch { /* 2026-12-15-road-distance.sql not run yet */ }
+    }
     try {
       const q = await this.eta.quote({ lines: p.lines, distanceKm: p.distanceKm, exceptOrderId: p.orderId, pickup: p.pickup });
       const [row] = returned(await this.dataSource.query(

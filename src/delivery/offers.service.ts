@@ -15,7 +15,7 @@ import { IncentivesService } from '../incentives/incentives.service';
 import { perOrderBonuses } from '../incentives/incentives.algo';
 import { EtaService } from './eta.service';
 import { PlannedOrder, TripsService } from './trips.service';
-import { haversineKm } from '../common/geo.util';
+import { estimateRoadKm } from '../common/geo.util';
 import {
   OfferRider,
   OfferSettings,
@@ -347,10 +347,10 @@ export class OffersService implements OnModuleInit, OnModuleDestroy {
       const km = o.distance_km != null
         ? Number(o.distance_km)
         : from && o.delivery_lat != null
-          ? Math.round(haversineKm(from.lat, from.lng, Number(o.delivery_lat), Number(o.delivery_lng)) * 10) / 10
+          ? Math.round(estimateRoadKm(from, { lat: Number(o.delivery_lat), lng: Number(o.delivery_lng) }) * 10) / 10
           : null;
       const pickupKm = partner && partner.lat != null && me?.current_lat != null
-        ? Math.round(haversineKm(Number(me.current_lat), Number(me.current_lng), partner.lat, Number(partner.lng)) * 10) / 10
+        ? Math.round(estimateRoadKm({ lat: Number(me.current_lat), lng: Number(me.current_lng) }, { lat: partner.lat, lng: Number(partner.lng) }) * 10) / 10
         : null;
       const cash = o.pay_method === 'cod' && o.pay_status === 'pending'
         ? Math.max(0, Number(o.total) - Number(o.wallet_used || 0)) : 0;

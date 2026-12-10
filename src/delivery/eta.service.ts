@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { SettingsService } from '../settings/settings.service';
+import { roadFactor } from '../common/geo.util';
 import {
   BANDS,
   Band,
@@ -65,7 +66,7 @@ export class EtaService {
     return this.cache.stats[band] || {};
   }
 
-  /** Planning speed (minutes per straight-line km) for an instant. */
+  /** Planning speed (minutes per road km) for an instant. */
   async minPerKm(at = new Date()): Promise<number> {
     const { cfg, settings } = await this.config();
     return planningMinPerKm(
@@ -167,7 +168,7 @@ export class EtaService {
    *   accept        placed → accepted
    *   prep_ratio    actual (accepted → ready) ÷ the estimate saved at checkout
    *   handoff       ready → picked up
-   *   speed         minutes per straight-line km, pickup → delivered, on solo
+   *   speed         minutes per road km, pickup → delivered, on solo
    *                 runs only (a batched second stop would read as "slow")
    *   porter_arrival Porter booked → picked up
    * Outliers (forgotten taps, test orders) are clipped out before summarising.
@@ -177,16 +178,19 @@ export class EtaService {
   > {
     const { settings } = await this.config();
     const tz = settings.timezone || 'Asia/Kolkata';
-    const rows = await this.ds.query(
+    const sql = (src: string) =>
       `SELECT o.placed_at, o.accepted_at, o.ready_at, o.picked_up_at, o.delivered_at,
-              o.distance_km, o.prep_estimate_min, o.delivery_provider, o.external_booked_at,
+              o.distance_km, ${src} AS distance_source, o.prep_estimate_min, o.delivery_provider, o.external_booked_at,
               (SELECT COUNT(*) FROM trip_stops s WHERE s.trip_id = o.trip_id)::int AS stops
          FROM orders o
         WHERE o.status = 'delivered' AND o.delivered_at > now() - interval '30 days'
           AND COALESCE(o.fulfillment, 'delivery') = 'delivery'
           AND o.merchant_id IS NULL
-        ORDER BY o.delivered_at DESC LIMIT 20000`,
-    );
+        ORDER BY o.delivered_at DESC LIMIT 20000`;
+    /* distance_source arrives with 2026-12-15-road-distance.sql */
+    const rows = await this.ds
+      .query(sql('o.distance_source'))
+      .catch(() => this.ds.query(sql('NULL')));
 
     const buckets: Record<string, number[]> = {};
     const push = (
@@ -217,7 +221,8 @@ export class EtaService {
           5,
         );
       push(band, 'handoff', mins(r.ready_at, r.picked_up_at), 0, 90);
-      const km = Number(r.distance_km);
+      /* speed is learned per ROAD km; older orders stored a straight line */
+      const km = Number(r.distance_km) * (r.distance_source ? 1 : roadFactor());
       if (km >= 0.3 && Number(r.stops) <= 1)
         push(band, 'speed', mins(r.picked_up_at, r.delivered_at) / km, 0.5, 30);
       if (r.delivery_provider === 'porter')

@@ -1,6 +1,6 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException,
-  UnauthorizedException,
+  Optional, UnauthorizedException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -8,7 +8,8 @@ import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { OrdersService } from '../orders/orders.service';
 import { SettingsService } from '../settings/settings.service';
-import { haversineKm } from '../common/geo.util';
+import { estimateRoadKm, roadFactor, haversineKm } from '../common/geo.util';
+import { RoadDistanceService } from '../common/road-distance.service';
 import { returned } from '../common/sql.util';
 import { MerchantCtx, signMerchantJwt } from './merchant-auth';
 import { queueMerchantEvent, trackingUrl } from './merchant-events';
@@ -50,6 +51,7 @@ export class MerchantsService {
     @InjectDataSource() private readonly ds: DataSource,
     private readonly orders: OrdersService,
     private readonly settings: SettingsService,
+    @Optional() private readonly road?: RoadDistanceService,
   ) {}
 
   /* ═══════════════════════════ accounts ═══════════════════════════ */
@@ -384,12 +386,17 @@ export class MerchantsService {
     return { lat: Number(d.lat), lng: Number(d.lng) };
   }
 
+  /** Pickup → drop by road (Google two-wheeler route, else straight line × ROAD_FACTOR). */
+  private async roadKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): Promise<number> {
+    return this.road ? (await this.road.between(a, b)).km : estimateRoadKm(a, b);
+  }
+
   async quote(ctx: MerchantCtx, b: any) {
     const m = await this.merchantRow(ctx.id);
     const pickup = MerchantsService.pickupOf(m, b?.pickup);
     const drop = MerchantsService.dropPoint(b?.drop);
     const cod = Math.max(0, Number(b?.codAmount) || 0);
-    const q = quoteFee(MerchantsService.rate(m), haversineKm(pickup.lat, pickup.lng, drop.lat, drop.lng), cod);
+    const q = quoteFee(MerchantsService.rate(m), await this.roadKm(pickup, drop), cod);
     const [{ n }] = await this.ds.query(
       `SELECT COUNT(*)::int AS n FROM delivery_partners WHERE is_active = true AND shift_status = 'online'`);
     return { ...q, message: q.deliverable ? null : REASON_TEXT[q.reason], ridersOnline: n, currency: 'INR' };
@@ -430,7 +437,7 @@ export class MerchantsService {
     const ready = readyIn === 0; // packed now: riders see "food ready
     const requireOtp = typeof b?.requireOtp === 'boolean' ? b.requireOtp : !!m.require_otp;
 
-    const km = haversineKm(pickup.lat, pickup.lng, dropPt.lat, dropPt.lng);
+    const km = await this.roadKm(pickup, dropPt);
     const q = quoteFee(MerchantsService.rate(m), km, codAmount);
     if (!q.deliverable) {
       throw new BadRequestException({ statusCode: 400, error: 'Bad Request', reason: q.reason, message: REASON_TEXT[q.reason] });
@@ -823,7 +830,7 @@ export class MerchantsService {
     let etaMin: number | null = null;
     if (moving && riderPos && o.delivery_lat != null) {
       const km = haversineKm(riderPos.lat, riderPos.lng, Number(o.delivery_lat), Number(o.delivery_lng));
-      etaMin = Math.max(1, Math.round((km * 1.3 / 20) * 60));
+      etaMin = Math.max(1, Math.round((km * roadFactor() / 20) * 60));
     }
     const owed = Number(o.total) > 0
       ? (await this.ds.query(`SELECT 1 FROM payments WHERE order_id = $1 AND method = 'cod' AND status = 'pending' LIMIT 1`, [o.id])).length
