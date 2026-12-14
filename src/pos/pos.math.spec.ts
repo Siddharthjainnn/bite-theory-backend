@@ -1,4 +1,5 @@
 import {
+  billDay,
   billTotals, businessDate, financialYearShort, formatBillNo,
   tokenFromCounter, formatToken, cleanMobile,
 } from './pos.math';
@@ -100,5 +101,24 @@ describe('cleanMobile', () => {
     expect(cleanMobile('')).toBeNull();
     expect(cleanMobile('12345')).toBeNull();
     expect(cleanMobile('1234567890')).toBeNull();
+  });
+});
+
+describe('billDay (bill date picked at the counter)', () => {
+  const today = '2026-12-14';
+  it('is today when nothing is picked', () => {
+    expect(billDay(undefined, today)).toEqual({ day: today });
+    expect(billDay('', today)).toEqual({ day: today });
+    expect(billDay(today, today)).toEqual({ day: today });
+  });
+  it('takes an earlier day for a bill entered late', () => {
+    expect(billDay('2026-12-12', today)).toEqual({ day: '2026-12-12' });
+    expect(billDay('2026-11-14', today)).toEqual({ day: '2026-11-14' }); // exactly 30 days
+  });
+  it('refuses the future, too far back, and dates that do not exist', () => {
+    expect(billDay('2026-12-15', today)).toHaveProperty('error');
+    expect(billDay('2026-11-13', today)).toHaveProperty('error'); // 31 days
+    expect(billDay('2026-02-30', '2026-03-05')).toHaveProperty('error');
+    expect(billDay('14-12-2026', today)).toHaveProperty('error');
   });
 });

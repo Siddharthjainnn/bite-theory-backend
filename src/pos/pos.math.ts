@@ -125,3 +125,28 @@ export function cleanMobile(raw: unknown): string | null {
   const ten = d.length > 10 ? d.slice(-10) : d;
   return /^[6-9]\d{9}$/.test(ten) ? ten : null;
 }
+
+/** How far back a counter bill may be dated (a missed bill entered later). */
+export const MAX_BACKDATE_DAYS = 30;
+
+/**
+ * The business day a new bill belongs to. Today unless the cashier picked an
+ * earlier date for a bill entered late; never a future day, never more than
+ * MAX_BACKDATE_DAYS back, and only real calendar dates (no 2026-02-30).
+ */
+export function billDay(
+  requested: string | null | undefined,
+  today: string,
+  maxBack = MAX_BACKDATE_DAYS,
+): { day: string } | { error: string } {
+  if (!requested || requested === today) return { day: today };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(requested)) return { error: 'Pick the bill date from the calendar.' };
+  const t = Date.parse(requested + 'T00:00:00Z');
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== requested) {
+    return { error: 'That bill date is not a real date.' };
+  }
+  if (requested > today) return { error: 'A bill can’t be dated in the future.' };
+  const back = Math.round((Date.parse(today + 'T00:00:00Z') - t) / 86_400_000);
+  if (back > maxBack) return { error: `A bill can be dated at most ${maxBack} days back.` };
+  return { day: requested };
+}

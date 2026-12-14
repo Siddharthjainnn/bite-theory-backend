@@ -7,7 +7,7 @@ import { SettingsService } from '../settings/settings.service';
 import { AuditService } from '../audit_logs/audit.service';
 import { returned } from '../common/sql.util';
 import {
-  billTotals, businessDate, cleanMobile, financialYearShort, formatBillNo,
+  billDay, billTotals, businessDate, cleanMobile, financialYearShort, formatBillNo,
   formatToken, round2, tokenFromCounter,
 } from './pos.math';
 import {
@@ -262,6 +262,7 @@ export class PosService {
       if (prior) return this.getBill(prior);
     }
 
+    const late: { backdated?: { billDate: string; enteredOn: string } } = {};
     try {
       const billId = await this.dataSource.transaction(async (mgr) => {
         const outlet = (await mgr.query(
@@ -292,8 +293,12 @@ export class PosService {
 
         const subtotal = round2(lines.reduce((s, l) => s + l.line, 0));
         const t = billTotals(subtotal, tax, dto.discount);
-        const now = new Date();
-        const day = businessDate(now, outlet.dayStartsAt);
+        const today = businessDate(new Date(), outlet.dayStartsAt);
+        /* today, or the earlier day the cashier picked for a bill entered late */
+        const picked = billDay(dto.billDate, today);
+        if ('error' in picked) throw new BadRequestException(picked.error);
+        const day = picked.day;
+        if (day !== today) late.backdated = { billDate: day, enteredOn: today };
         const fy = financialYearShort(day);
         const token = tokenFromCounter(await this.nextCounter(mgr, outlet.id, `token:${day}`));
         const billNo = formatBillNo(outlet.code, fy, await this.nextCounter(mgr, outlet.id, `bill:${fy}`));
@@ -321,6 +326,12 @@ export class PosService {
         }
         return Number(bill.id);
       });
+      if (late.backdated) {
+        /* a bill dated earlier than the day it was keyed in is on the record */
+        await this.audit
+          .log('pos.bill.backdated', 'pos_bills', billId, { ...late.backdated, outletId: dto.outletId, by: actor.name })
+          .catch(() => undefined);
+      }
       return this.getBill(billId);
     } catch (e: any) {
       /* the same click arrived twice at the same moment: the second insert hit
@@ -387,6 +398,8 @@ export class PosService {
       cashierName: b.cashier_name,
       printCount: n(b.print_count),
       createdAt: b.created_at,
+      /* keyed in on a later day than the bill's date (a missed bill entered late) */
+      backdated: !!b.created_at && b.bd !== businessDate(new Date(b.created_at), Number(outlet?.dayStartsAt ?? 0)),
       items,
     };
   }

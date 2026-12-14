@@ -52,6 +52,10 @@ export class CreatePosBillDto {
 
   @IsOptional() @ValidateNested() @Type(() => PosDiscountDto)
   discount?: PosDiscountDto;
+
+  /** YYYY-MM-DD — leave out for today; an earlier day for a bill entered late */
+  @IsOptional() @IsString() @MaxLength(10)
+  billDate?: string;
 }
 
 export class CancelPosBillDto {
